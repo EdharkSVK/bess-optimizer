@@ -11,6 +11,7 @@ export interface Catalog {
   pvSource: Source;
   loadSource: Source;
   loadSites: string[];
+  presets: { id: string; label: string; kind: string; description: string; available: boolean; source: Record<string, unknown> }[];
 }
 
 export interface PvProfile {
@@ -34,6 +35,7 @@ export interface Job<T> {
 export interface Stats { mean: number; median: number; min: number; max: number }
 
 export const btmMetrics = {
+  selfConsumedMWh: 'PV used onsite (MWh)', selfConsumptionPct: 'PV self-consumption (%)', selfSufficiencyPct: 'Load supplied onsite (%)',
   baselineBill: 'Baseline bill', importCost: 'Import cost', exportReceipts: 'Export receipts',
   wear: 'Wear allowance', annualizedCapex: 'Annualized CAPEX', fixedOpex: 'Annual OPEX',
   netSavings: 'Net annual savings', peakImportMW: 'Peak import (MW)', peakExportMW: 'Peak export (MW)',
@@ -54,13 +56,35 @@ export interface BtmEarnings {
   daily: (EarningsRange & { date: string })[];
   yearly: (EarningsRange & { year: number })[];
 }
+export interface SizingTrial {
+  size: {[K in keyof Size]: number} | null;
+  medianNetSavings: number;
+  annualFixedCost: number;
+  phase: string;
+}
 export interface BtmResult {
+  search?: {
+    bounds: {maxPvMWp: number; maxBatteryMW: number; maxBatteryMWh: number};
+    algorithm: string; limitation: string; testedDesignCount: number; evaluationCount: number;
+    tested: SizingTrial[];
+    boundsSource?: 'automatic' | 'physical-limits';
+    demandBounds?: {maxPvMWp: number; maxBatteryMW: number; maxBatteryMWh: number};
+    rangeAssumption?: string;
+    pvOnlyStepMWp: number; localSteps: Record<keyof Size, number>;
+    pvOnlyCandidate: number; pvBessCandidate: number; noBuildRecommended: boolean;
+    independentBenefit: Stats; elapsedSeconds: number;
+    boundaryWarnings: {candidate: number; dimension: keyof Size; maximum: number}[];
+  };
+  comparisons?: { candidate: number; baseline: number; benefit: Stats }[];
+  provenance?: unknown;
+  assumptions?: unknown;
   years: number[];
   sites: string[];
   scenarioCount: number;
   costsIncluded: boolean;
   ranking: number[];
-  setup: { technology: 'industrial' | 'residential'; annualLoadMWh: number; importTariff: number;
+  setup: { mode?: 'manual' | 'sizing' | 'automatic'; costs?: Record<string, number | null> | null;
+    technology: 'industrial' | 'residential'; annualLoadMWh: number; importTariff: number;
     exportTariff: number; exportLimitMW: number | null };
   candidates: {
     label: string;
@@ -89,6 +113,12 @@ export interface HybridYear {
 }
 
 export interface HybridResult {
+  cases: { label: string; years: HybridYear[]; margin: Stats; netMargin: Stats }[];
+  costsIncluded: boolean;
+  incrementalBatteryNet: Stats;
+  incrementalBattery: { years: { year: number; margin: number }[]; margin: Stats };
+  assumptions: { horizonHours: number; foresight: string; boundary: string };
+  provenance: unknown;
   years: HybridYear[];
   coverage: { year: number; modelledDays: number; expectedDays: number; excludedMarketDays: number;
     excludedPvDays: number; firstDate: string; lastDate: string }[];

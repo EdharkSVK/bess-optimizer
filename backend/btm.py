@@ -13,6 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from scipy.optimize import linprog
 from scipy.sparse import coo_matrix, diags, eye, hstack, vstack
 
+from .presets import PRESETS, load_for, provenance
+from .evidence import model_files
 from .domain import Battery
 from .engine import CalculationError
 from .profiles import HOUR, replay_load, year_start
@@ -39,31 +41,89 @@ class Costs(Inputs):
     batteryCapexPerMW: float = Field(ge=0)
     batteryCapexPerMWh: float = Field(ge=0)
     pvOpexPerMWpYear: float = Field(ge=0)
-    batteryOpexPerMWhYear: float = Field(ge=0)
+    batteryOpexPerMWhYear: float | None = Field(default=None, ge=0)
+    batteryOpexPercentCapex: float | None = Field(default=None, ge=0, le=100)
     pvLifeYears: int = Field(gt=0, le=100)
     batteryLifeYears: int = Field(gt=0, le=100)
     discountRate: float = Field(ge=0, le=1)
 
+    @model_validator(mode="after")
+    def one_battery_opex_basis(self):
+        if (self.batteryOpexPerMWhYear is None) == (self.batteryOpexPercentCapex is None):
+            raise ValueError("Choose exactly one battery OPEX basis: percent of CAPEX or EUR/MWh/year.")
+        return self
+
+
+class SearchBounds(Inputs):
+    maxPvMWp: float = Field(ge=.000001, le=1000)
+    maxBatteryMW: float = Field(ge=.000001, le=1000)
+    maxBatteryMWh: float = Field(ge=.000001, le=10000)
+
+
+class LoadOverride(Inputs):
+    year: int = Field(ge=1900, le=2100)
+    hourly: list[float] = Field(min_length=8760, max_length=8784)
+
+    @model_validator(mode="after")
+    def valid_load(self):
+        from .profiles import year_hours
+        if len(self.hourly) != year_hours(self.year) or min(self.hourly) < 0 or sum(self.hourly) <= 0:
+            raise ValueError("Custom load needs a complete finite, nonnegative hourly calendar year.")
+        return self
+
+
+class Schedule(Inputs):
+    startHour: int = Field(default=6, ge=0, le=23)
+    endHour: int = Field(default=22, ge=1, le=24)
+    weekends: bool = False
+    baseloadFraction: float | None = Field(default=None, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def valid_hours(self):
+        if self.endHour <= self.startHour:
+            raise ValueError("Shift end must be after start; use 00–24 for continuous shifts.")
+        return self
+
 
 class BtmRequest(Inputs):
+    presetId: str | None = None
+    schedule: Schedule | None = None
+    customLoad: LoadOverride | None = None
+
     technology: Literal["residential", "industrial"]
     annualLoadMWh: float = Field(gt=0)
     importTariff: float = Field(ge=0)
     exportTariff: float = Field(ge=0)
     exportLimitMW: float | None = Field(default=None, ge=0)
     battery: Battery = Field(default_factory=Battery)
-    mode: Literal["manual", "sizing"] = "manual"
-    sizes: list[Size] = Field(min_length=1, max_length=12)
+    mode: Literal["manual", "sizing", "automatic"] = "manual"
+    sizes: list[Size] = Field(default_factory=list, max_length=12)
+    search: SearchBounds | None = None
     costs: Costs | None = None
     years: list[int] | None = Field(default=None, min_length=1, max_length=10)
     sites: list[str] | None = Field(default=None, min_length=1, max_length=30)
 
     @model_validator(mode="after")
     def mode_inputs(self):
+        if self.presetId and self.presetId not in PRESETS:
+            raise ValueError("Unknown screening profile.")
+        if sum((bool(self.presetId), self.customLoad is not None, self.sites is not None)) > 1:
+            raise ValueError("Choose a preset, a custom load, or legacy sites, not several.")
+        if self.schedule is not None:
+            raise ValueError("Measured presets do not support synthetic schedule overrides; upload a measured load instead.")
         if self.mode == "manual" and len(self.sizes) != 1:
             raise ValueError("Manual mode requires exactly one size.")
-        if self.mode == "sizing" and self.costs is None:
+        if self.mode == "sizing" and not self.sizes:
+            raise ValueError("Enter at least one candidate size.")
+        if self.mode in ("sizing", "automatic") and self.costs is None:
             raise ValueError("Sizing requires project cost assumptions.")
+        if self.mode == "automatic":
+            if self.sizes:
+                raise ValueError("Automatic sizing chooses its own designs; do not enter candidate sizes.")
+            if not (self.presetId or self.customLoad or (self.sites and len(self.sites) == 1)):
+                raise ValueError("Automatic sizing requires one selected load profile.")
+        elif self.search is not None:
+            raise ValueError("Search bounds are only used in automatic sizing mode.")
         return self
 
 
@@ -77,7 +137,10 @@ def fixed_cost(size, costs):
 
     pv_capex = size.pvMWp * costs.pvCapexPerMWp
     battery_capex = size.batteryMW * costs.batteryCapexPerMW + size.batteryMWh * costs.batteryCapexPerMWh
-    opex = size.pvMWp * costs.pvOpexPerMWpYear + size.batteryMWh * costs.batteryOpexPerMWhYear
+    battery_opex = (battery_capex * costs.batteryOpexPercentCapex / 100
+                    if costs.batteryOpexPercentCapex is not None
+                    else size.batteryMWh * costs.batteryOpexPerMWhYear)
+    opex = size.pvMWp * costs.pvOpexPerMWpYear + battery_opex
     return pv_capex * recovery(costs.pvLifeYears) + battery_capex * recovery(costs.batteryLifeYears), opex
 
 
@@ -148,7 +211,11 @@ def candidate_sizes(request):
         if size.batteryMW:
             variants.append(("PV + BESS", size))
         return [("Grid only", None), *variants]
-    return [("Grid only", None), *((f"Candidate {i + 1}", size) for i, size in enumerate(request.sizes))]
+    candidates = [("Grid only", None), *((f"Candidate {i + 1}", size) for i, size in enumerate(request.sizes))]
+    for pv in dict.fromkeys(size.pvMWp for size in request.sizes):
+        if not any(size and size.pvMWp == pv and size.batteryMW == 0 for _, size in candidates):
+            candidates.append((f"PV only · {pv:g} MWp", Size(pvMWp=pv)))
+    return candidates
 
 
 def evaluate(request, size, year, load, factor, detail=False, average_day=None, earnings_curves=None):
@@ -173,6 +240,9 @@ def evaluate(request, size, year, load, factor, detail=False, average_day=None, 
                    peakImportMW=grid.max(), peakExportMW=export.max(), importedMWh=imported,
                    exportedMWh=exported, pvMWh=pv.sum(), curtailedMWh=curtail.sum(),
                    cycles=internal_discharge / battery.capacityMWh if battery else 0.0)
+    metrics.update(selfConsumedMWh=float(direct.sum() + charge.sum()),
+        selfConsumptionPct=float(100 * (direct.sum() + charge.sum()) / pv.sum()) if pv.sum() > 0 else 0.,
+        selfSufficiencyPct=float(100 * (direct.sum() + discharge.sum()) / load.sum()))
     metrics = {key: float(value) for key, value in metrics.items()}
     if average_day is not None:
         for key, values in (("loadMW", load), ("pvToLoadMW", direct), ("pvChargeMW", charge),
@@ -191,7 +261,7 @@ def evaluate(request, size, year, load, factor, detail=False, average_day=None, 
         return {"metrics": metrics, "rows": [
             dict(datetime=(start + hour * HOUR).isoformat(), loadMW=float(l), pvMW=float(p),
                  pvToLoadMW=float(a), pvChargeMW=float(c), batteryToLoadMW=float(d), importMW=float(g),
-                 exportMW=float(e), curtailMW=float(k), socMWh=float(soc[hour + 1]))
+                 exportMW=float(e), curtailMW=float(k), socStartMWh=float(soc[hour]), socMWh=float(soc[hour + 1]))
             for hour, (l, p, a, c, d, g, e, k) in enumerate(zip(load, pv, direct, charge, discharge, grid, export, curtail))
         ]}
     return metrics
@@ -221,9 +291,11 @@ def earnings_summary(curves, scenarios, years):
     return {"daily": daily, "yearly": yearly}
 
 
-def run_btm(request, catalog, years, sites, progress):
-    profiles = catalog.loads()
-    candidates = candidate_sizes(request)
+def run_btm(request, catalog, years, sites, progress, *, candidates=None, prepared=None):
+    if request.mode == 'automatic' and candidates is None:
+        from .sizing import run_automatic
+        return run_automatic(request, catalog, years, sites, progress)
+    candidates = candidate_sizes(request) if candidates is None else candidates
     results = [dict(label=label, size=size.model_dump() if size else None, scenarios=[]) for label, size in candidates]
     profiles_by_candidate = [
         {key: np.zeros(24) for key in ("loadMW", "pvToLoadMW", "pvChargeMW", "batteryToLoadMW", "exportMW")}
@@ -232,9 +304,9 @@ def run_btm(request, catalog, years, sites, progress):
     earnings_by_candidate = [[] for _ in candidates]
     complete = 0
     for year in years:
-        factor = catalog.pv(request.technology, year)
+        factor = prepared[(year, sites[0])][1] if prepared else catalog.pv(request.technology, year)
         for site in sites:
-            load = replay_load(profiles[site], year, request.annualLoadMWh)
+            load = prepared[(year, site)][0] if prepared else load_for(request, catalog, site, year)
             for index, (_, size) in enumerate(candidates):
                 metrics = evaluate(request, size, year, load, factor, average_day=profiles_by_candidate[index],
                                    earnings_curves=earnings_by_candidate[index])
@@ -252,7 +324,25 @@ def run_btm(request, catalog, years, sites, progress):
         result["earnings"] = earnings_summary(curves, scenarios, years)
     ranking = sorted(range(len(results)), key=lambda i: (-results[i]["summary"]["netSavings"]["median"],
                      results[i]["summary"]["annualizedCapex"]["mean"], i))
-    return {"candidates": results, "ranking": ranking, "scenarioCount": len(years) * len(sites),
+    comparisons = []
+    for i, (_, size) in enumerate(candidates):
+        if size is None or not size.batteryMW:
+            continue
+        baseline = next((j for j, (_, other) in enumerate(candidates) if other and
+                         other.pvMWp == size.pvMWp and other.batteryMW == 0), None)
+        if baseline is None:
+            continue
+        diffs = [dict(year=b['year'], site=b['site'], benefit=b['netSavings'] - a['netSavings'])
+                 for a, b in zip(results[baseline]['scenarios'], results[i]['scenarios'], strict=True)]
+        comparisons.append(dict(candidate=i, baseline=baseline, scenarios=diffs,
+                                benefit=stats([d['benefit'] for d in diffs])))
+    return {"comparisons": comparisons, "provenance": {"modelFiles": model_files(), "load": provenance(request, catalog), "pvSource": catalog.metadata()['pvSource'],
+                "pvFiles": {str(y): __import__('hashlib').sha256(catalog.pv_path(request.technology, y).read_bytes()).hexdigest() for y in years},
+                "solver": {"name": "SciPy HiGHS", "scipyVersion": __import__('scipy').__version__}},
+            "assumptions": {"modelVersion": "screening-2.0", "currency": "EUR", "range": "Historical min–max; not a confidence interval",
+                "calendar": "Manufacturing and ELMAS retain source observations, replayed by nearest seasonal same-weekday/local-hour. ELMAS assumes local clock labels; timezone/DST convention unconfirmed. Other proxies retain their documented templates. Annual MWh scaled once.",
+                "dispatch": "Annual perfect-foresight hourly dispatch; PV-only charging; empty year boundaries"},
+            "candidates": results, "ranking": ranking, "scenarioCount": len(years) * len(sites),
             "years": list(years), "sites": list(sites), "costsIncluded": request.costs is not None,
-            "setup": request.model_dump(exclude={"sizes", "years", "sites", "battery"}),
+            "setup": request.model_dump(exclude={"sizes", "years", "sites", "battery", "customLoad"}),
             "battery": request.battery.model_dump(exclude={"maxPowerMW", "capacityMWh"})}

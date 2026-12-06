@@ -27,6 +27,11 @@ def catalog(tmp_path):
                     file.write(f"{stamp.isoformat()},{0.5 if stamp.hour == 11 else 0}\n")
     np.savez_compressed(tmp_path / "load-de-2017.npz", sites=[f"LG {i:02d}" for i in range(1, 31)],
                         hourly=np.full((30, 8760), 0.1))
+    import json
+    for preset in ('manufacturing-1', 'manufacturing-2', 'manufacturing-3'):
+        (tmp_path / f'preset-{preset}.json').write_text(json.dumps(dict(sourceYear=2016,
+            startUtc='2015-12-31T23:00:00+00:00', hourly=[.1]*8784, source='Test fixture',
+            url='https://example.com', license='Test', sourceSha256='fixture', transformation='Synthetic test only')))
     return ProfileCatalog(tmp_path)
 
 

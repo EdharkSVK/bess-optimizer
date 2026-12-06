@@ -4,10 +4,10 @@ import { getJob, queueJob } from './solar';
 import type { Job } from './solar';
 import type { BessParameters } from '../types';
 
-export const panel = 'rounded-xl border border-white/10 bg-slate-900/60 p-5 min-w-0';
-export const field = 'mt-1 w-full rounded-md border border-white/15 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-400';
-export const action = 'rounded-md bg-sky-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-40';
-export const secondary = 'rounded-md border border-white/15 bg-white/5 px-3 py-2 text-sm hover:bg-white/10 disabled:opacity-40';
+export const panel = 'study-panel';
+export const field = 'study-field';
+export const action = 'study-action';
+export const secondary = 'study-secondary';
 export const defaultBattery: BessParameters = { maxPowerMW: 1, capacityMWh: 4, roundtripEfficiency: .85,
   wearCostPerMWh: 20, maxCyclesPerDay: null };
 export const number = (v: number, digits = 2) => new Intl.NumberFormat('en-GB', { maximumFractionDigits: digits }).format(v);

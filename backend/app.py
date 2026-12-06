@@ -68,7 +68,9 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
                 LOGGER.exception("Calculation failed for run %s", run_id)
                 progress({"status": "failed", "error": str(exc)})
             else:
-                progress({"status": "completed", "completed": total, "result": result})
+                with lock:
+                    final_total = runs[run_id]['total']
+                progress({"status": "completed", "completed": final_total, "result": result})
 
         with lock:
             cleanup()

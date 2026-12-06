@@ -102,7 +102,9 @@ class ProfileCatalog:
         return dict(zip(sites, hourly, strict=True))
 
     def metadata(self):
+        from .presets import metadata
         return {
+            "presets": metadata(self),
             "years": self.years(),
             "targetYears": [2016, 2025],
             "technologies": [{"id": tech, "label": label} for tech, (_, label) in TECHNOLOGIES.items()],

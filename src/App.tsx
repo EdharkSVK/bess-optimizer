@@ -8,9 +8,8 @@ import { markets } from './types';
 import type { BessParameters, Market, RunState, StudyPreview } from './types';
 
 const labels: Record<Market, string> = { daa: 'Day-ahead auction', ida: 'Intraday auction', idc: 'Intraday continuous (ID1)' };
-const colors: Record<Market, string> = { daa: '#60a5fa', ida: '#2dd4bf', idc: '#fbbf24' };
-const inputClass = 'w-full bg-slate-950 border border-white/15 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500';
-const panel = 'bg-white/5 border border-white/10 rounded-xl p-5';
+const inputClass = 'w-full bg-card border border-border rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500';
+const panel = 'study-panel';
 
 function App() {
   const [files, setFiles] = useState<Partial<Record<Market, File>>>({});
@@ -79,67 +78,68 @@ function App() {
   }, [runId]);
 
   return <SolarWorkspaces>
-    <main className="max-w-[1440px] mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-7">
+    <main id="standalone-main" tabIndex={-1} className="workspace-main grid grid-cols-1 gap-7 lg:grid-cols-12">
+      <header className="lg:col-span-12"><h1 className="text-3xl font-bold sm:text-[38px]">Standalone BESS trading</h1><p className="mt-3 max-w-[70ch] text-base text-muted-foreground">Explore battery revenue across the supplied day-ahead and intraday markets.</p></header>
       <aside className="lg:col-span-4 xl:col-span-3 space-y-5">
         <section className={panel}>
-          <h2 className="font-medium flex gap-2 items-center mb-4"><Settings2 size={19} className="text-blue-400" />Battery settings</h2>
+          <h2 className="font-medium flex gap-2 items-center mb-4"><Settings2 size={19} className="text-foreground" />Battery settings</h2>
           <fieldset disabled={busy} className="space-y-4 disabled:opacity-60">
             {([
               ['capacityMWh', 'Usable capacity (MWh)', .01, undefined, .1],
               ['maxPowerMW', 'Grid-side power (MW)', .01, undefined, .1],
               ['roundtripEfficiency', 'Round-trip efficiency (%)', .01, 100, 1],
               ['wearCostPerMWh', 'Wear cost (EUR / internal discharged MWh)', 0, undefined, 1],
-            ] as const).map(([key, label, min, max, step]) => <label key={key} className="block text-sm text-slate-300">
+            ] as const).map(([key, label, min, max, step]) => <label key={key} className="block text-sm text-foreground">
               {label}<input className={`${inputClass} mt-1.5`} type="number" min={min} max={max} step={step}
                 value={Number.isNaN(params[key]) ? '' : key === 'roundtripEfficiency' ? Number((params[key] * 100).toPrecision(12)) : params[key]}
                 onChange={e => changeBattery(key, e.target.valueAsNumber / (key === 'roundtripEfficiency' ? 100 : 1))} />
             </label>)}
-            <p className="text-xs text-slate-400 leading-relaxed">The selected wear cost influences dispatch and applies per internal discharged MWh. Calibrate it to the battery; zero disables the wear penalty.</p>
-            <details className="text-sm text-slate-300"><summary className="cursor-pointer">Optional contractual cycle limit</summary>
+            <p className="text-xs text-muted-foreground leading-relaxed">The selected wear cost influences dispatch and applies per internal discharged MWh. Calibrate it to the battery; zero disables the wear penalty.</p>
+            <details className="text-sm text-foreground"><summary className="cursor-pointer">Optional contractual cycle limit</summary>
               <label className="block mt-3">Maximum equivalent full cycles / day
                 <input aria-label="Optional maximum cycles per day" className={`${inputClass} mt-1.5`} type="number" min={0} step={.1} placeholder="No additional cap"
                   value={params.maxCyclesPerDay === null || Number.isNaN(params.maxCyclesPerDay) ? '' : params.maxCyclesPerDay}
                   onChange={e => changeBattery('maxCyclesPerDay', e.target.value === '' ? null : e.target.valueAsNumber)} />
-              </label><p className="text-xs text-slate-400 mt-2">Leave blank unless a warranty or agreement requires a daily limit. Capacity, power and energy-balance limits always apply.</p>
+              </label><p className="text-xs text-muted-foreground mt-2">Leave blank unless a warranty or agreement requires a daily limit. Capacity, power and energy-balance limits always apply.</p>
             </details>
           </fieldset>
-          <p className="text-xs text-slate-400 mt-4 leading-relaxed">Every modelled day starts and ends empty. A cycle is internal discharged MWh divided by capacity. Physical charging and discharging cannot overlap, even at 100% efficiency.</p>
-          {!validBattery && <p className="text-sm text-rose-300 mt-3">Enter positive capacity and power, efficiency above 0% up to 100%, and non-negative wear cost and optional cycle limit.</p>}
+          <p className="text-xs text-muted-foreground mt-4 leading-relaxed">Every modelled day starts and ends empty. A cycle is internal discharged MWh divided by capacity. Physical charging and discharging cannot overlap, even at 100% efficiency.</p>
+          {!validBattery && <p className="text-sm text-foreground mt-3">Enter positive capacity and power, efficiency above 0% up to 100%, and non-negative wear cost and optional cycle limit.</p>}
         </section>
         <section className={panel}>
-          <h2 className="font-medium flex gap-2 items-center mb-2"><Upload size={19} className="text-emerald-400" />Market prices</h2>
-          <p className="text-xs text-slate-400 mb-4">Upload any 1, 2 or 3 markets. Columns: <code>datetime,price</code>. Prices in EUR/MWh.</p>
+          <h2 className="font-medium flex gap-2 items-center mb-2"><Upload size={19} className="text-foreground" />Market prices</h2>
+          <p className="text-xs text-muted-foreground mb-4">Upload any 1, 2 or 3 markets. Columns: <code>datetime,price</code>. Prices in EUR/MWh.</p>
           <fieldset disabled={busy} className="space-y-3 disabled:opacity-60">
-            {markets.map(m => <div key={m} className="rounded-lg border border-white/15 bg-black/20 p-3">
-              <div className="flex items-center justify-between gap-2 mb-2"><label htmlFor={`file-${m}`} className="text-sm font-medium" style={{ color: colors[m] }}>{labels[m]}</label>
-                {files[m] && <button type="button" aria-label={`Remove ${labels[m]} file`} title="Remove file" onClick={() => changeFile(m)} className="text-slate-400 hover:text-white"><X size={16} /></button>}
+            {markets.map(m => <div key={m} className="rounded-lg border border-border bg-black/20 p-3">
+              <div className="flex items-center justify-between gap-2 mb-2"><label htmlFor={`file-${m}`} className="text-sm font-medium">{labels[m]}</label>
+                {files[m] && <button type="button" aria-label={`Remove ${labels[m]} file`} title="Remove file" onClick={() => changeFile(m)} className="text-muted-foreground hover:text-foreground"><X size={16} /></button>}
               </div>
-              <input key={files[m]?.name ?? 'empty'} id={`file-${m}`} type="file" accept=".csv,text/csv" className="w-full text-xs text-slate-400 file:mr-2 file:rounded file:border-0 file:bg-white/10 file:px-2 file:py-1.5 file:text-slate-200"
+              <input key={files[m]?.name ?? 'empty'} id={`file-${m}`} type="file" accept=".csv,text/csv" className="w-full text-xs text-muted-foreground file:mr-2 file:rounded file:border-0 file:bg-muted file:px-2 file:py-1.5 file:text-foreground"
                 onChange={e => { const f = e.target.files?.[0]; if (f) changeFile(m, f); }} />
-              {files[m] && <p className="text-xs text-emerald-300 mt-2 break-all">{files[m]!.name}</p>}
-              <a href={`/examples/${m}.csv`} download className="text-xs text-blue-300 hover:underline mt-2 inline-block">Download {m.toUpperCase()} example / template</a>
+              {files[m] && <p className="text-xs text-foreground mt-2 break-all">{files[m]!.name}</p>}
+              <a href={`/examples/${m}.csv`} download className="text-xs text-foreground hover:underline mt-2 inline-block">Download {m.toUpperCase()} example / template</a>
             </div>)}
-            <label className="block text-sm text-slate-300">Study timezone
+            <label className="block text-sm text-foreground">Study timezone
               <input className={`${inputClass} mt-1.5`} list="timezones" value={timezone} onChange={e => { invalidate(); setTimezone(e.target.value); }} />
               <datalist id="timezones">{['Europe/Prague', 'Europe/Berlin', 'Europe/Paris', 'Europe/London', 'UTC'].map(z => <option key={z} value={z} />)}</datalist>
             </label>
-            {files.daa && <label className="block text-sm text-slate-300">Day-ahead delivery product
+            {files.daa && <label className="block text-sm text-foreground">Day-ahead delivery product
               <select className={`${inputClass} mt-1.5`} value={product} onChange={e => { invalidate(); setProduct(e.target.value); }}>
                 <option value="auto">Auto: use each day’s file cadence</option><option value="60">Hourly (including repeated quarters)</option><option value="15">15 minutes</option>
               </select>
             </label>}
           </fieldset>
-          <p className="text-xs text-slate-400 mt-3">All files must use the same bidding zone and EUR/MWh. Intraday inputs require 15-minute delivery prices. ID1 represents one price per delivery quarter. Use the hourly DA override for hourly prices exported as repeated quarters.</p>
-          <button onClick={() => void validate()} disabled={busy || !Object.keys(files).length || !validBattery} className="w-full mt-4 rounded-md bg-white/10 hover:bg-white/15 px-3 py-2.5 text-sm disabled:opacity-40">{working ? 'Working…' : 'Validate files & preview coverage'}</button>
-          {study && <button onClick={() => void calculate()} disabled={busy || !study.preview.canRun || !validBattery} className="w-full mt-3 rounded-md bg-blue-600 hover:bg-blue-500 px-3 py-2.5 font-medium flex justify-center gap-2 items-center disabled:opacity-40"><Play size={17} />{busy ? 'Calculating…' : `Run optimization · ${study.preview.modelledDays} days`}</button>}
+          <p className="text-xs text-muted-foreground mt-3">All files must use the same bidding zone and EUR/MWh. Intraday inputs require 15-minute delivery prices. ID1 represents one price per delivery quarter. Use the hourly DA override for hourly prices exported as repeated quarters.</p>
+          <button onClick={() => void validate()} disabled={busy || !Object.keys(files).length || !validBattery} className="w-full mt-4 rounded-md bg-muted hover:bg-muted px-3 py-2.5 text-sm disabled:opacity-40">{working ? 'Working…' : 'Validate files & preview coverage'}</button>
+          {study && <button onClick={() => void calculate()} disabled={busy || !study.preview.canRun || !validBattery} className="w-full mt-3 rounded-md bg-primary text-primary-foreground hover:opacity-90 px-3 py-2.5 font-medium flex justify-center gap-2 items-center disabled:opacity-40"><Play size={17} />{busy ? 'Calculating…' : `Run optimization · ${study.preview.modelledDays} days`}</button>}
         </section>
-        <p className="text-xs text-slate-500 leading-relaxed">Uses the <a className="text-blue-300 underline" href="https://github.com/FlexPwr/bess-optimizer" target="_blank" rel="noreferrer">FlexPower optimizer</a>, with physical safeguards, efficiency and quarter-hour DA extensions. Historical potential assumes future prices are known; it is not an executable trading backtest.</p>
+        <p className="text-xs text-muted-foreground leading-relaxed">Uses the <a className="text-foreground underline" href="https://github.com/FlexPwr/bess-optimizer" target="_blank" rel="noreferrer">FlexPower optimizer</a>, with physical safeguards, efficiency and quarter-hour DA extensions. Historical potential assumes future prices are known; it is not an executable trading backtest.</p>
       </aside>
       <div className="lg:col-span-8 xl:col-span-9 space-y-5 min-w-0">
-        {error && <div role="alert" className="border border-rose-500/40 bg-rose-500/10 text-rose-200 rounded-xl p-4 flex gap-2"><AlertCircle className="shrink-0" size={19} /><span>{error}</span></div>}
+        {error && <div role="alert" className="border border-rose-500/40 bg-muted text-foreground rounded-xl p-4 flex gap-2"><AlertCircle className="shrink-0" size={19} /><span>{error}</span></div>}
         {study && <ValidationReport key={study.studyId} coverage={study.preview} />}
-        {busy && runId && <section className={panel} aria-live="polite"><p className="text-sm mb-3">{run?.status === 'queued' || !run ? 'Queued' : 'Calculating'} · {run?.completedDays ?? 0} / {run?.totalDays ?? study?.preview.modelledDays} days {run?.currentDate && `· ${run.currentDate}`} {run?.currentMarket && `· ${labels[run.currentMarket]}`}</p><progress className="w-full accent-blue-500" max={run?.totalDays || 1} value={run?.completedDays ?? 0} />{pollError && <div role="alert" className="text-amber-300 text-sm mt-3">{pollError}<button onClick={() => { setRunId(null); setRun(null); setStudy(null); setPollError(''); }} className="block underline mt-2">Reset local view after disconnect</button></div>}</section>}
-        {result ? <StudyResults key={runId} result={result} />  : !busy && !error && <section className={`${panel} min-h-64 flex items-center justify-center text-center text-slate-400`}><div><BatteryCharging className="mx-auto mb-4 text-blue-400" size={38} /><p className="text-lg text-slate-200">Three markets. One battery.</p><p className="text-sm mt-2 max-w-md">Choose battery settings, upload any market combination, then preview the common delivery days and calculate revenue potential.</p></div></section>}
+        {busy && runId && <section className={panel} aria-live="polite"><p className="text-sm mb-3">{run?.status === 'queued' || !run ? 'Queued' : 'Calculating'} · {run?.completedDays ?? 0} / {run?.totalDays ?? study?.preview.modelledDays} days {run?.currentDate && `· ${run.currentDate}`} {run?.currentMarket && `· ${labels[run.currentMarket]}`}</p><progress className="w-full accent-blue-500" max={run?.totalDays || 1} value={run?.completedDays ?? 0} />{pollError && <div role="alert" className="text-foreground text-sm mt-3">{pollError}<button onClick={() => { setRunId(null); setRun(null); setStudy(null); setPollError(''); }} className="block underline mt-2">Reset local view after disconnect</button></div>}</section>}
+        {result ? <StudyResults key={runId} result={result} />  : !busy && !error && <section className={`${panel} min-h-64 flex items-center justify-center text-center text-muted-foreground`}><div><BatteryCharging className="mx-auto mb-4 text-foreground" size={38} /><p className="text-lg text-foreground">Three markets. One battery.</p><p className="text-sm mt-2 max-w-md">Choose battery settings, upload any market combination, then preview the common delivery days and calculate revenue potential.</p></div></section>}
       </div>
     </main>
   </SolarWorkspaces>;

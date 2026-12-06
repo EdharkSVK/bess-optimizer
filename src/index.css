@@ -2,41 +2,96 @@
 @tailwind components;
 @tailwind utilities;
 
-@layer components {
-  .export-button {
-    @apply inline-flex items-center gap-2 rounded-md bg-white/10 px-3 py-2 text-xs hover:bg-white/15;
-  }
-  .export-menu-item {
-    @apply block w-full rounded px-3 py-2 text-left text-xs text-slate-200 hover:bg-white/10 focus:bg-white/10 focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed;
-  }
-  .export-menu summary::-webkit-details-marker { display: none; }
-}
-
+/* tweakcn Modern Minimal, adapted to EY-Parthenon February 2026 identity. */
 @layer base {
   :root {
-    --background: 224 71% 4%;
-    --foreground: 213 31% 91%;
-
-    --muted: 223 47% 11%;
-    --muted-foreground: 215.4 16.3% 56.9%;
-
-    --accent: 216 34% 17%;
-    --accent-foreground: 210 40% 98%;
-
-    --primary: 210 40% 98%;
-    --primary-foreground: 222.2 47.4% 1.2%;
-
-    --border: 216 34% 17%;
-    --radius: 0.5rem;
+    color-scheme: light;
+    --background: 240.0000 28.5714% 97.2549%; --foreground: 240.0000 16.1290% 12.1569%;
+    --card: 0.0000 0.0000% 100.0000%; --card-foreground: 240.0000 16.1290% 12.1569%;
+    --popover: 0.0000 0.0000% 100.0000%; --popover-foreground: 240.0000 16.1290% 12.1569%;
+    --primary: 240.0000 9.8039% 20.0000%; --primary-foreground: 0.0000 0.0000% 100.0000%;
+    --secondary: 240.0000 28.5714% 97.2549%; --secondary-foreground: 240.0000 9.8039% 20.0000%;
+    --muted: 240.0000 28.5714% 97.2549%; --muted-foreground: 240.0000 9.8039% 20.0000%;
+    --accent: 240.0000 8.2569% 78.6275%; --accent-foreground: 240.0000 16.1290% 12.1569%;
+    --destructive: 5 74% 42%; --destructive-foreground: 0 0% 100%;
+    --border: 240.0000 8.2569% 78.6275%; --input: 240.0000 4.9180% 47.8431%;
+    --ring: 240.0000 16.1290% 12.1569%; --brand: 205.7143 95.7265% 54.1176%; --radius: .625rem;
+    --chart-1: 25.5061 100.0000% 48.4314%; --chart-2: 137.1429 73.4807% 35.4902%;
+    --chart-3: 180.0000 80.0000% 31.3725%; --chart-4: 318.0000 80.0000% 19.6078%; --chart-5: 253.2692 80.0000% 25.4902%;
+    --chart-load: 240.0000 9.8039% 20.0000%;
   }
+  .dark {
+    color-scheme: dark;
+    --background: 240.0000 16.1290% 12.1569%; --foreground: 240.0000 28.5714% 97.2549%;
+    --card: 240.0000 9.8039% 20.0000%; --card-foreground: 240.0000 28.5714% 97.2549%;
+    --popover: 240.0000 9.8039% 20.0000%; --popover-foreground: 240.0000 28.5714% 97.2549%;
+    --primary: 240.0000 28.5714% 97.2549%; --primary-foreground: 240.0000 16.1290% 12.1569%;
+    --secondary: 240.0000 9.8039% 20.0000%; --secondary-foreground: 240.0000 28.5714% 97.2549%;
+    --muted: 240.0000 9.8039% 20.0000%; --muted-foreground: 240.0000 8.2569% 78.6275%;
+    --accent: 240.0000 4.9180% 47.8431%; --accent-foreground: 0.0000 0.0000% 100.0000%;
+    --border: 240.0000 4.9180% 47.8431%; --input: 240.0000 8.2569% 78.6275%;
+    --chart-1: 30.0000 100.0000% 59.6078%; --chart-2: 141.3043 69.6970% 61.1765%;
+    --chart-3: 177.7612 72.8261% 63.9216%; --chart-4: 318.2857 42.1687% 48.8235%; --chart-5: 259.5000 50.0000% 52.9412%;
+    --chart-load: 240.0000 28.5714% 97.2549%;
+  }
+  * { @apply border-border; }
+  html { scroll-padding-top: 5rem; scrollbar-color: hsl(var(--input)) hsl(var(--background)); }
+  body { @apply bg-background text-foreground antialiased; font-family: 'EY Interstate', 'EYInterstate', Arial, sans-serif; font-size: 15px; line-height: 1.55; }
+  h1, h2, h3, h4 { text-wrap: balance; letter-spacing: -.025em; }
+  h1, h2 { line-height: 1.16; }
+  p { text-wrap: pretty; }
+  button, a, input, select, summary, textarea { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  input, textarea { caret-color: hsl(var(--foreground)); }
+  select { background-color: hsl(var(--card)); color: hsl(var(--foreground)); }
+  button, a, summary { @apply transition-colors; }
+  :focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 4px; }
+  ::selection { background: hsl(var(--brand)); color: #1A1A24; }
+  :disabled { cursor: not-allowed; }
+  table { font-variant-numeric: tabular-nums; }
+  th { font-weight: 600; }
+  td, th { line-height: 1.45; }
+  tbody tr:hover { background-color: hsl(var(--muted) / .55); }
+  summary { cursor: pointer; }
+  summary::marker { color: hsl(var(--muted-foreground)); }
+  details[open] > summary { margin-bottom: 1rem; }
+  progress { accent-color: hsl(var(--foreground)); }
+  input[type='checkbox'] { accent-color: hsl(var(--foreground)); width: 1rem; height: 1rem; vertical-align: -.15em; margin-right: .4rem; }
+  [hidden] { display: none !important; }
+  [data-slot='chart'] .recharts-surface:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px; }
 }
-
-@layer base {
-  * {
-    @apply border-border;
-  }
-  body {
-    @apply bg-background text-foreground;
-    font-feature-settings: "rlig" 1, "calt" 1;
-  }
+@layer components {
+  .study-panel { @apply min-w-0 rounded-[14px] border border-border bg-card p-5 sm:p-7; }
+  .study-field { @apply mt-2 h-11 w-full min-w-0 rounded-lg border border-input bg-card px-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:opacity-50; }
+  textarea.study-field { @apply h-auto py-3; }
+  input[type='file'].study-field { @apply h-auto py-2.5 text-muted-foreground; }
+  input[type='file']::file-selector-button { @apply mr-3 rounded border-0 bg-secondary px-3 py-1.5 text-xs font-semibold text-foreground; }
+  .study-action { @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-5 py-3 text-sm font-bold text-primary-foreground hover:opacity-90 disabled:pointer-events-none disabled:opacity-40; }
+  .study-secondary { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-sm font-medium text-foreground hover:border-input hover:bg-muted disabled:opacity-40; }
+  .workspace-rail { @apply sticky top-0 h-screen flex-col px-5 pb-5 pt-4; background: #1A1A24; color: #FFF; }
+  .brand-link { @apply block rounded-md; }
+  .brand-link img { width: 200px; height: 96px; object-fit: contain; }
+  .workspace-link { @apply relative flex min-w-0 items-center rounded-lg font-medium; color: #C4C4CD; }
+  .workspace-link:hover { color: #FFF; background: #2E2E38; }
+  .workspace-link.is-selected { color: #FFF; background: #2E2E38; outline: 1px solid #747480; outline-offset: -1px; }
+  .workspace-link.is-selected > svg:first-child { color: #1A9AFA; }
+  .workspace-rail :focus-visible, .mobile-navigation :focus-visible { outline-color: white; }
+  .workspace-topbar { @apply flex min-h-20 items-center justify-between gap-3 border-b border-border bg-card px-5 sm:px-8 lg:px-10; }
+  .workspace-main { @apply mx-auto max-w-[1440px] space-y-8 px-4 py-7 sm:px-8 sm:py-10 lg:px-10; }
+  .mobile-brand { @apply flex items-center justify-between px-5; background: #1A1A24; color: white; }
+  .mobile-navigation { @apply px-3 pb-3; background: #1A1A24; }
+  .source-library { @apply mt-10 border-t border-border pt-6; }
+  .source-library > summary { @apply flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground; }
+  .skip-link { @apply fixed left-4 top-4 z-50 -translate-y-24 rounded-md bg-primary px-5 py-3 text-primary-foreground focus:translate-y-0; }
+  .export-button { @apply inline-flex min-h-10 items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-foreground hover:bg-muted; }
+  .export-menu-item { @apply block w-full rounded px-3 py-2 text-left text-xs text-foreground hover:bg-muted focus:bg-muted focus:outline-none disabled:cursor-not-allowed disabled:opacity-40; }
+  .export-menu summary::-webkit-details-marker { display: none; }
+  .comparison-row { @apply grid gap-5 border-t border-border py-5 sm:grid-cols-[minmax(150px,1fr)_1fr_1fr]; }
+  .comparison-row:last-child { @apply pb-0; }
+}
+@media (pointer: fine) { html { overscroll-behavior: none; } }
+@media (max-width: 639px) { .study-field { font-size: 16px; } }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .animate-spin { animation: none; }
+  button, a, summary { transition-duration: 0s; }
 }

@@ -1,5 +1,40 @@
 # FlexOptima: historical three-market BESS revenue
 
+The screening workspace now uses an EY-Parthenon theme adapted from tweakcn Modern Minimal, with shadcn/ui controls and chart containers, light/dark appearance and responsive navigation. See [design system](DESIGN.md) and [UI audit and verification](docs/ui-design-audit.md). The isolated app remains on http://localhost:8083 and `codex/pv-btm-screening`.
+
+## Automatic site sizing — 4 December 2026
+
+In **Site self-consumption → Advanced settings**, enable **Include investment and operating costs**, click **Use base cost assumptions** if wanted, then click **Find best sizes**. Automatic sizing is selected when costs are enabled; ranges follow actual consumption and saved PV yield. No candidate list or maximum sizes need to be entered. Optional **Set physical size limits** overrides the ranges. All costs remain editable. The base button sets PV investment €1,000,000/MWp, PV O&M €15,000/MWp/year, BESS energy investment €250,000/MWh, additional BESS power investment €0/MW, and annual BESS OPEX at 3% of its actual total CAPEX. It preserves equipment lives and discount rate.
+
+The app returns separate positive-size best-tested PV-only and PV + BESS designs, ranked by median net annual savings after wear and annualized project costs over all available weather years. Grid only remains a separate eligible reference, with €0 additional savings against the existing electricity bill. A multiscale bounded search tests small systems independently of wide limits and refines both categories using the existing dispatch. Results show precision and upper-limit warnings, operating savings versus annual investment/O&M, and two **Why these sizes?** charts: net savings versus PV capacity and battery energy. Selected designs are marked; the full tested range, table and CSV are available automatically. This is a best-tested screening result, with no global-optimum guarantee. Hourly finalist dispatch, all tested scores and the complete submitted request are retained in the sizing evidence download. See [automatic sizing methods and validation](docs/automatic-sizing-validation.md).
+
+## Measured manufacturing update — 3 December 2026
+
+The active manufacturing presets now use the complete measured **2016 LG 1 (one shift), LG 6 (two shifts), and LG 8 (three shifts)** traces from Braeuer, replacing the earlier flat LG 30-derived schedules described in the historical record below. The 2016 source has a normal Saturday/Sunday low-load pattern; no inferred weekday correction is applied. These are pattern labels, not verified factory schedules.
+
+The importer verifies source MD5 9552cb604242bb4aa778c76d574f93e8 and the full 35,136-quarter UTC delivery grid. It discards only four labels in the nonexistent spring hour, retains both autumn folds, and averages each four quarters into hourly MW for the existing hourly BTM model. No measured gap filling, smoothing, clipping, synthetic operating windows, holiday flattening or baseload construction is applied.
+
+For source weather year 2016, replay is the actual measured hourly sequence on the UTC year, with its one boundary hour wrapped cyclically. For other years, select the closest seasonal measured source day with the same weekday and local hour. A missing source DST hour uses the nearest available same-weekday/hour observation; a repeated target hour uses the corresponding source fold where available. This calendar selection necessarily reuses/omits some source days but never averages their loads. Annual consumption is scaled once, after calendar mapping. Weather sensitivity is a replay of one measured demand year, not independent observed demand years.
+
+Reproduce the installed profiles with: python -m scripts.import_measured_2016 /path/to/LoadProfile_20IPs_2016.csv. The bundled per-preset records retain the source checksum, plant ID, start instant and transformation. Source: https://doi.org/10.5281/zenodo.3899018 (CC BY 4.0).
+
+
+## PV and BTM screening workspace
+
+This isolated checkout is on `codex/pv-btm-screening`, based on `codex/btm-earnings-and-dispatch`.
+
+```powershell
+docker compose -f compose.screening.yaml up --build -d
+```
+
+Open http://localhost:8083. The separate `bess-screening` Compose project preserves the existing apps on ports 8081/8082. Set `SCREENING_PORT` to another free port if needed.
+
+Choose **Site self-consumption**, select a site type, enter annual consumption, equipment and tariffs, then compare. All complete PV years run automatically. Results compare grid only, PV only and the same PV with storage, including paired battery benefit. Costs, measured-load uploads, battery assumptions and sizing are advanced settings. Utility PV co-location also compares both configurations and carries physical SOC overnight: a rolling 48-hour horizon settles only the first day; second-day schedules are provisional. Both models are historical perfect-foresight screening benchmarks.
+
+Manufacturing uses the measured Braeuer 2016 LG 1 / LG 6 / LG 8 traces for one/two/three shifts; labels describe observed patterns, not verified factory schedules. OTE TDD4 residential and ELMAS office/non-food retail proxies are installed. ELMAS retains all 8,736 published 2018 cluster values, with nearest seasonal weekday/hour replay and an explicit, unconfirmed local-clock assumption. See [screening methods and validation](docs/screening-validation.md) for source imports, calendar treatment, test evidence and limits. Older workflow descriptions below refer to the imported branch's original controls.
+
+Evidence downloads include inputs, paired results and source/model fingerprints. Retain original market/load CSVs alongside them for replay. Credentials are excluded; normal studies use saved local data and refreshes are explicit.
+
 Configure a battery and upload **one, two or three separate price CSVs**. The app validates shared delivery dates, then calls the original FlexPower Python optimizer sequentially: day-ahead (DAA), intraday auction (IDA), intraday continuous (IDC/ID1). An absent market is skipped; its stage is never replaced by zero prices.
 
 This is a price-scenario revenue-potential benchmark with perfect knowledge within each selected market stage. It does not forecast prices or simulate orders, liquidity, spreads or execution. Gross trading margin is sales minus purchases. Wear-adjusted margin subtracts an economic wear allowance, before fees and other operating or investment costs. No excluded days are annualized.

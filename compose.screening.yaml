@@ -1,0 +1,7 @@
+name: bess-screening
+services:
+  bess-optimizer:
+    build: .
+    ports:
+      - "127.0.0.1:${SCREENING_PORT:-8083}:8000"
+    restart: unless-stopped
