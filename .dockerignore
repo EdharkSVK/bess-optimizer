@@ -19,3 +19,6 @@ venv
 .codex-pnpm-store
 .tools
 .pytest_cache
+
+Mole - storage cleanup
+outputs

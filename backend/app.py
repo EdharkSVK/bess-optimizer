@@ -1,6 +1,8 @@
 """Single-process, local-only API and static React host."""
 from __future__ import annotations
 
+from datetime import date
+import os
 import logging
 import threading
 import time
@@ -15,6 +17,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
+from .desk import DeskUnavailable, desk_study, preview_prices
+from .sizing import register_sizing
 from .domain import Battery, InputError, make_study
 from .engine import CalculationError, optimize, solver_info
 
@@ -34,9 +38,12 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
 
     @asynccontextmanager
     async def lifespan(app):
+        from .day_cache import DailyCache
+        app.state.cache = DailyCache()
         app.state.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bess")
         yield
-        app.state.pool.shutdown(wait=False, cancel_futures=True)
+        app.state.pool.shutdown(wait=True, cancel_futures=True)
+        app.state.cache.close()
 
     app = FastAPI(title="FlexOptima three-market wrapper", lifespan=lifespan)
     # Exposed only for deterministic lifecycle/expiry tests; there is no persistence.
@@ -86,10 +93,17 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
         except Exception as exc:
             return JSONResponse(status_code=503, content={"ready": False, "error": str(exc)})
 
+    @app.get("/api/desk")
+    def desk_status():
+        return {"configured": bool(os.getenv("DESK_PRICE_URL"))}
+
     @app.post("/api/studies")
     async def create_study(
         timezone: str = Form("Europe/Prague"),
         dayAheadProduct: Literal["auto", "60", "15"] = Form("auto"),
+        zone: str | None = Form(None),
+        start: date | None = Form(None),
+        end: date | None = Form(None),
         daa: UploadFile | None = File(None),
         ida: UploadFile | None = File(None),
         idc: UploadFile | None = File(None),
@@ -104,7 +118,14 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
                     files[market] = (upload.filename or f"{market}.csv", data)
             # Parsing/calendar work runs off the event loop, including annual files.
             from starlette.concurrency import run_in_threadpool
-            study = await run_in_threadpool(make_study, files, timezone, dayAheadProduct)
+            if zone or start or end:
+                if not zone or not start or not end or daa or timezone != "Europe/Prague" or dayAheadProduct != "auto":
+                    raise InputError("Select one Desk zone and date range with automatic delivery products.")
+                study = await run_in_threadpool(desk_study, zone, start, end, files)
+            else:
+                study = await run_in_threadpool(make_study, files, timezone, dayAheadProduct)
+        except DeskUnavailable as exc:
+            raise HTTPException(503, detail=str(exc)) from exc
         except InputError as exc:
             raise HTTPException(422, detail=str(exc)) from exc
         finally:
@@ -114,7 +135,7 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
         with lock:
             cleanup()
             studies[study.id] = {"study": study, "touched": time.monotonic()}
-        return {"studyId": study.id, "preview": study.preview}
+        return {"studyId": study.id, "preview": study.preview, "prices": preview_prices(study)}
 
     def execute(run_id, study, battery):
         with lock:
@@ -166,6 +187,8 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
             if not record:
                 raise HTTPException(404, detail="Run expired or service restarted. Validate the files and run again.")
             return {key: value for key, value in record.items() if key not in ("touched", "_context")}
+
+    register_sizing(app, lock, studies, runs, cleanup, enqueue_job)
 
     from .solar_api import register_solar_routes
     register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enqueue_job)

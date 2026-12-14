@@ -1,0 +1,139 @@
+"""Opt-in local snapshots. Persist typed JSON and compressed solver output, never pickle."""
+import gzip
+import json
+import os
+import sqlite3
+import time
+from contextlib import contextmanager, closing
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Event
+from uuid import uuid4
+
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+
+from .desk import preview_prices
+from .value import enrich
+from .economics import Costs
+from .domain import Battery, MarketDay, Study
+
+
+class Name(BaseModel):
+    name: str = Field(min_length=1, max_length=100, pattern=r"\S")
+
+
+class Save(Name):
+    costs: Costs | None = None
+
+
+@contextmanager
+def database():
+    path = Path(os.getenv("FLEX_LIBRARY", str(Path.home() / ".flexoptima" / "studies.sqlite")))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(path, timeout=10)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("""CREATE TABLE IF NOT EXISTS studies (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, saved TEXT NOT NULL,
+                summary TEXT NOT NULL, snapshot BLOB NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS dispatch (
+                study TEXT REFERENCES studies(id) ON DELETE CASCADE,
+                scenario INTEGER, payload BLOB NOT NULL, PRIMARY KEY (study, scenario))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS stress_dispatch (
+                study TEXT REFERENCES studies(id) ON DELETE CASCADE,
+                test TEXT, scenario INTEGER, payload BLOB NOT NULL, PRIMARY KEY (study, test, scenario))""")
+            yield db
+    except (OSError, sqlite3.Error) as exc:
+        raise HTTPException(503, "Local study storage unavailable. Check disk space and permissions.") from exc
+
+
+def register_library(app, lock, studies, runs, cleanup, lookup):
+    @app.get("/api/library")
+    def catalog():
+        with database() as db:
+            return [dict(id=key, name=name, saved=saved, **json.loads(info))
+                    for key, name, saved, info in db.execute(
+                        "SELECT id,title,saved,summary FROM studies ORDER BY saved DESC")]
+
+    @app.post("/api/sizing/{run_id}/save", status_code=201)
+    def save(run_id: str, body: Save):
+        row = lookup(run_id)
+        ctx = row["_context"]
+        if not ctx["details"]:
+            raise HTTPException(422, "No completed sizes to save.")
+        study = ctx["study"]
+        coverage = study.preview
+        dates = sorted([*study.days, *(d["date"] for d in coverage["excludedDates"])])
+        key = str(uuid4())
+        costs = body.costs or ctx.get("costs") or Costs()
+        with lock:
+            result = row["result"]
+            cases = dict(ctx.get("testDetails", {}))
+        snapshot = dict(schema=1, study=asdict(study), result=result, costs=costs.model_dump(),
+                        batteries=[b.model_dump() for b in ctx["batteries"]],
+                        originalRun=ctx.get("originalRun", run_id))
+        summary = dict(source=coverage.get("desk", {}).get("zone", "CSV"),
+                       markets=coverage["markets"], start=dates[0], end=dates[-1],
+                       days=len(study.days), sizes=len(ctx["details"]),
+                       power=ctx["batteries"][0].maxPowerMW, requested=len(ctx["batteries"]))
+        packed = gzip.compress(json.dumps(snapshot, allow_nan=False).encode(), 1)
+        with database() as db:
+            db.execute("INSERT INTO studies VALUES (?,?,?,?,?)", (key, body.name.strip(),
+                       datetime.now(timezone.utc).isoformat(), json.dumps(summary), packed))
+            db.executemany("INSERT INTO dispatch VALUES (?,?,?)",
+                           [(key, index, payload) for index, payload in ctx["details"].items()])
+            db.executemany("INSERT INTO stress_dispatch VALUES (?,?,?,?)",
+                           [(key, test, idx, data) for test, items in cases.items() for idx, data in items.items()])
+        return {"id": key}
+
+    @app.post("/api/library/{key}/open")
+    def reopen(key: str):
+        with database() as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT title,snapshot FROM studies WHERE id=?", (key,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Study no longer available.")
+            details = dict(db.execute("SELECT scenario,payload FROM dispatch WHERE study=?", (key,)))
+            cases = {}
+            for test, idx, data in db.execute("SELECT test,scenario,payload FROM stress_dispatch WHERE study=?", (key,)):
+                cases.setdefault(test, {})[idx] = data
+        doc = json.loads(gzip.decompress(row[1]))
+        if doc["schema"] != 1:
+            raise HTTPException(409, "Unsupported study format.")
+        # Upgrade legacy snapshots in memory only. Preserve the frozen dispatch.
+        for s in doc["result"]["scenarios"]:
+            if not s.get("error") and "peak" not in s["daily"][0]:
+                enrich(s, json.loads(gzip.decompress(details[s["index"]])))
+        source = doc["study"]
+        days = {day: {market: MarketDay(tuple(data["prices"]), data["product_minutes"])
+                      for market, data in values.items()} for day, values in source["days"].items()}
+        study = Study(source["id"], source["timezone"], days, source["preview"])
+        batteries = [Battery(**battery) for battery in doc["batteries"]]
+        costs = Costs(**doc.get("costs", {}))
+        context = dict(study=study, details=details, costs=costs, testDetails=cases, batteries=batteries, cancel=Event(),
+                       originalRun=doc["originalRun"])
+        run_id = str(uuid4())
+        total = len(days) * len(batteries)
+        run = dict(runId=run_id, kind="sizing", status="completed", result=doc["result"],
+                   completed=total, total=total, error=None)
+        with lock:
+            cleanup()
+            studies[study.id] = dict(study=study, touched=time.monotonic())
+            runs[run_id] = dict(**run, _context=context, touched=time.monotonic())
+        return dict(name=row[0], costs=costs.model_dump(), run=run, batteries=doc["batteries"],
+                    study=dict(studyId=study.id, preview=study.preview, prices=preview_prices(study)))
+
+    @app.patch("/api/library/{key}")
+    def rename(key: str, body: Name):
+        with database() as db:
+            if not db.execute("UPDATE studies SET title=? WHERE id=?", (body.name.strip(), key)).rowcount:
+                raise HTTPException(404, "Study no longer available.")
+        return {"id": key}
+
+    @app.delete("/api/library/{key}")
+    def delete(key: str):
+        with database() as db:
+            db.execute("DELETE FROM studies WHERE id=?", (key,))
+        return {"id": key}

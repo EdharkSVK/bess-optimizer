@@ -15,6 +15,7 @@ from .btm import BtmRequest, Inputs, candidate_sizes, evaluate, run_btm
 from .engine import CalculationError, solver_info
 from .hybrid import HybridRequest, hybrid_day, new_solver, prepare_hybrid, pv_quarters, run_hybrid
 from .profiles import ProfileCatalog, replay_load
+from .screening import ScreenRequest, screen
 
 
 class BtmDetail(Inputs):
@@ -73,6 +74,25 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
 
         return StreamingResponse(csv_chunks(), media_type="text/csv",
                                  headers={"Content-Disposition": f'attachment; filename="cz-pv-{tech}-{year}.csv"'})
+
+    @app.post("/api/screens", status_code=202)
+    def start_screen(body: ScreenRequest):
+        study = None
+        if body.kind == "BtM":
+            total = len(catalog.years()[-3:]) * 3
+            if not total:
+                raise HTTPException(503, detail="No local Czech PV profiles available.")
+        else:
+            with lock:
+                cleanup()
+                record = studies.get(body.studyId)
+                if not record:
+                    raise HTTPException(404, detail="Validate the day-ahead price file again.")
+                study = record["study"]
+            if not study.days or "daa" not in study.preview["markets"] or study.timezone != "Europe/Prague":
+                raise HTTPException(422, detail="Use complete Prague day-ahead price days.")
+            total = len(study.days) * (2 if body.kind == "Standalone BESS" else 1)
+        return enqueue("screen", total, lambda progress: screen(body, catalog, study, progress))
 
     @app.post("/api/btm/runs", status_code=202)
     def start_btm(body: BtmRequest):

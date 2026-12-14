@@ -9,7 +9,7 @@ const legLabels: Record<CashflowLeg, string> = {
 const closing = (leg: CashflowLeg) => leg === 'buyToClose' || leg === 'sellToClose';
 const money = (value: number) => new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 2 }).format(value);
 const number = (value: number) => new Intl.NumberFormat('en-GB', { maximumFractionDigits: 2 }).format(value);
-const tick = { fontSize: 11, fill: '#94a3b8' };
+const tick = { fontSize: 11, fill: '#536b82' };
 
 interface Props {
   rows: CashflowPoint[]; enabledMarkets: Market[]; syncId: string;
@@ -46,8 +46,8 @@ export default function TradeCashflowChart(props: Props) {
     <h3 className="text-sm text-slate-300 mb-2">Trading revenue &amp; purchase costs · EUR</h3>
     <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs mb-2" aria-label="Trading cash flow legend">
       {enabledMarkets.map(market => <span key={market} style={{ color: colors[market] }}>● {labels[market]}</span>)}
-      <span className="flex items-center gap-1.5 text-slate-300"><svg width="16" height="12" aria-hidden="true"><rect width="16" height="12" fill="#94a3b8" /></svg>New positions</span>
-      <span className="flex items-center gap-1.5 text-slate-300"><svg width="16" height="12" aria-hidden="true"><rect width="16" height="12" fill="#94a3b830" /><path d="M-4 12L8 0M2 12L14 0M8 12L20 0" stroke="#cbd5e1" strokeWidth="2" /></svg>Financial position closures</span>
+      <span className="flex items-center gap-1.5 text-slate-300"><svg width="16" height="12" aria-hidden="true"><rect width="16" height="12" fill="#536b82" /></svg>New positions</span>
+      <span className="flex items-center gap-1.5 text-slate-300"><svg width="16" height="12" aria-hidden="true"><rect width="16" height="12" fill="#536b8230" /><path d="M-4 12L8 0M2 12L14 0M8 12L20 0" stroke="#cbd5e1" strokeWidth="2" /></svg>Financial position closures</span>
       <span className="text-slate-300">╌ Net trading cash flow</span>
     </div>
     <p className="text-xs text-slate-400 mb-3">Receipts above zero; payments below zero, before wear and other costs. Hover to see buys and sells by market. Hatched bars close earlier positions. New positions can be closed later; final physical dispatch is shown above.</p>
@@ -55,14 +55,14 @@ export default function TradeCashflowChart(props: Props) {
       <defs>{enabledMarkets.map(market => <pattern key={market} id={patternId(market)} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
         <rect width="6" height="6" fill={colors[market]} fillOpacity="0.2" /><line x1="0" y1="0" x2="0" y2="6" stroke={colors[market]} strokeWidth="2.5" />
       </pattern>)}</defs>
-      <CartesianGrid stroke="#ffffff12" vertical={false} /><XAxis dataKey="key" interval="preserveStartEnd" minTickGap={55} tick={tick} tickFormatter={key => rows.find(row => row.key === key)?.tick ?? key} />
+      <CartesianGrid stroke="#dfe7ee" vertical={false} /><XAxis dataKey="key" interval="preserveStartEnd" minTickGap={55} tick={tick} tickFormatter={key => rows.find(row => row.key === key)?.tick ?? key} />
       <YAxis width={60} tick={tick} tickFormatter={value => number(Number(value))} /><ReferenceLine y={0} stroke="#64748b" />
       <Tooltip cursor={{ fill: '#ffffff08' }} content={({ active, label }) => <CashflowTooltip {...props} active={active} label={label} />} />
       {enabledMarkets.flatMap(market => cashflowLegs.flatMap(leg => (['receipts', 'payments'] as const).map(direction =>
         <Bar key={`${market}-${leg}-${direction}`} dataKey={`cashByMarket.${market}.${leg}.${direction}`} name={`${labels[market]} · ${legLabels[leg]} · ${direction}`} stackId="cash"
           fill={closing(leg) ? `url(#${patternId(market)})` : colors[market]} stroke={closing(leg) ? colors[market] : undefined} strokeWidth={closing(leg) ? .5 : 0} isAnimationActive={false} />
       )))}
-      <Line dataKey="net" name="Net trading cash flow (EUR)" stroke="#e2e8f0" strokeDasharray="4 3" strokeWidth={1.5} dot={false} connectNulls={false} isAnimationActive={false} />
+      <Line dataKey="net" name="Net trading cash flow (EUR)" stroke="#002c5f" strokeDasharray="4 3" strokeWidth={1.5} dot={false} connectNulls={false} isAnimationActive={false} />
     </ComposedChart></ResponsiveContainer></div>
   </section>;
 }

@@ -253,27 +253,43 @@ def solve_stage(ctx: StageContext, path: str):
     return stage
 
 
-def optimize(study: Study, battery: Battery, progress: Callable[[dict], None] = lambda _: None):
+def solve_day(markets, battery, path, notify=None):
+    previous_c = previous_d = (0.,) * 96
+    stages = {}
+    for market in MARKETS:
+        if market not in markets:
+            continue
+        if notify:
+            notify(market)
+        try:
+            ctx = StageContext(market, battery, markets[market], previous_c, previous_d)
+            stage = solve_stage(ctx, path)
+        except Exception as exc:
+            raise CalculationError(f"{market.upper()}: {exc}") from exc
+        stages[market] = stage
+        previous_c, previous_d = tuple(stage["charge"]), tuple(stage["discharge"])
+    return stages
+
+
+def optimize(study: Study, battery: Battery, progress: Callable[[dict], None] = lambda _: None, *, cache=None):
     info = solver_info()
     path = solver_path()
     daily = []
     totals = {m: 0. if m in study.preview["markets"] else None for m in MARKETS}
+    stream = cache.stream(study, battery, path, info) if cache else None
     for day_index, (day, markets) in enumerate(study.days.items()):
-        previous_c = previous_d = (0.,) * 96
-        stages = {}
-        for market in MARKETS:
-            if market not in markets:
-                continue
+        def notify(market):
             progress({"completedDays": day_index, "currentDate": day, "currentMarket": market})
-            try:
-                ctx = StageContext(market, battery, markets[market], previous_c, previous_d)
-                stage = solve_stage(ctx, path)
-            except Exception as exc:
-                raise CalculationError(f"{day} / {market.upper()}: {exc}") from exc
-            stages[market] = stage
+        if stream:
+            notify(next(iter(markets)))
+        try:
+            stages = next(stream) if stream else solve_day(markets, battery, path, notify)
+        except CalculationError as exc:
+            raise CalculationError(f"{day} / {exc}") from exc
+        for market, stage in stages.items():
             totals[market] += stage["totalRevenue"]
-            previous_c, previous_d = tuple(stage["charge"]), tuple(stage["discharge"])
         final = stages[next(reversed(stages))]
+        previous_c, previous_d = final["charge"], final["discharge"]
         start = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo(study.timezone))
         schedule = []
         cycles = 0.

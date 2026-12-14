@@ -1,19 +1,24 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
+import type { StudyPreview } from '../types';
 import type { ReactNode } from 'react';
-import { BatteryCharging, ChartNoAxesCombined, House, Sun } from 'lucide-react';
+import { BatteryCharging, Database, LayoutDashboard, Plus, ChevronDown } from 'lucide-react';
 import { getCatalog } from '../lib/solar';
 import type { Catalog } from '../lib/solar';
+import MarketPreview from './MarketPreview';
 import { secondary } from '../lib/solarUi';
 import { ErrorMessage } from './SolarUi';
 
+const OpportunityScreen = lazy(() => import('./OpportunityScreen'));
 const BehindMeter = lazy(() => import('./BehindMeter'));
 const PvProfiles = lazy(() => import('./PvProfiles'));
 const UtilityHybrid = lazy(() => import('./UtilityHybrid'));
 
-export default function SolarWorkspaces({ children }: { children: ReactNode }) {
-  const [workspace, setWorkspace] = useState<'utility' | 'btm'>('utility');
-  const [utility, setUtility] = useState<'standalone' | 'hybrid' | 'profiles'>('standalone');
-  const [btm, setBtm] = useState<'profiles' | 'study'>('profiles');
+export type Workspace='standalone'|'btm'|'hybrid'|'screen'|'data';
+export default function SolarWorkspaces({ children, study, workspace, go, library, create }: {
+  children:ReactNode;study?:StudyPreview|null;workspace:Workspace;go:(v:Workspace)=>void;library:ReactNode;create:()=>void
+}) {
+  const [menu,toggle]=useState(false);
+  const [openedScreen, setOpenedScreen] = useState(false);
   const [openedHybrid, setOpenedHybrid] = useState(false);
   const [openedBtm, setOpenedBtm] = useState(false);
   const [catalog, setCatalog] = useState<Catalog>();
@@ -26,57 +31,52 @@ export default function SolarWorkspaces({ children }: { children: ReactNode }) {
     });
     return () => controller.abort();
   }, [attempt]);
-  const standalone = workspace === 'utility' && utility === 'standalone';
-  const hybrid = workspace === 'utility' && utility === 'hybrid';
-  const btmStudy = workspace === 'btm' && btm === 'study';
-  const profiles = workspace === 'utility' ? utility === 'profiles' : btm === 'profiles';
-  const tabs = workspace === 'utility' ? [
-    { key: 'standalone', label: 'Standalone BESS', icon: BatteryCharging },
-    { key: 'hybrid', label: 'PV + BESS', icon: ChartNoAxesCombined },
-    { key: 'profiles', label: 'PV profiles', icon: Sun },
-  ] as const : [
-    { key: 'profiles', label: 'PV profiles', icon: Sun },
-    { key: 'study', label: 'BtM study', icon: ChartNoAxesCombined },
-  ] as const;
-
-  return <div className="min-h-screen bg-background font-sans text-foreground">
-    <header className="border-b border-white/10 bg-slate-950/95">
-      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-6 py-4">
-        <h1 className="flex items-center gap-3 text-xl font-semibold"><BatteryCharging className="text-blue-400" /> FlexOptima BESS App</h1>
-        <nav aria-label="Workspace" className="flex gap-1 rounded-lg border border-white/10 bg-slate-900 p-1">
-          {([{ key: 'utility', label: 'Utility BESS', icon: BatteryCharging }, { key: 'btm', label: 'Behind the Meter', icon: House }] as const)
-            .map(({ key, label, icon: Icon }) => <button key={key} type="button" aria-pressed={workspace === key}
-              onClick={() => setWorkspace(key)} className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm ${workspace === key ? 'bg-sky-400/15 text-sky-200' : 'text-slate-400 hover:bg-white/5'}`}>
-              <Icon size={16} />{label}
-            </button>)}
+  const standalone=workspace==='standalone';
+  const profiles=workspace==='data';
+  function select(key:Workspace){
+    toggle(false);
+    if(key==='standalone'){create();return;}
+    if(key==='hybrid')setOpenedHybrid(true);
+    if(key==='btm')setOpenedBtm(true);
+    if(key==='screen')setOpenedScreen(true);
+    go(key);
+  }
+  return <div data-sizing="true" data-screen-active={workspace==='screen'} className="min-h-screen">
+    <header className="appbar">
+      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-6">
+        <h1 className="flex items-center gap-3 text-xl font-semibold"><BatteryCharging/>FlexOptima</h1>
+        <nav aria-label="Workspace">
+          <button aria-pressed={standalone} onClick={()=>{toggle(false);go('standalone');}}><LayoutDashboard/>Overview</button>
+          <div className="relative" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))toggle(false);}}
+            onKeyDown={e=>{if(e.key==='Escape')toggle(false);}}>
+            <button aria-pressed={!standalone&&!profiles} aria-expanded={menu} onClick={()=>toggle(!menu)}><Plus/>New study<ChevronDown/></button>
+            {menu&&<div className="workspace-picker">
+              <strong>Detailed analysis</strong>
+              <button onClick={()=>select('standalone')}>Standalone BESS</button>
+              <button onClick={()=>select('hybrid')}>Solar + BESS</button>
+              <button onClick={()=>select('btm')}>Behind the meter</button>
+              <strong>Quick assessment</strong>
+              <button onClick={()=>select('screen')}>Opportunity screening</button>
+            </div>}
+          </div>
+          {library}
+          <button aria-pressed={profiles} onClick={()=>select('data')}><Database/>Data library</button>
         </nav>
       </div>
     </header>
-    <nav aria-label="Workspace views" className="mx-auto flex max-w-[1440px] gap-5 overflow-x-auto border-b border-white/10 px-6">
-      {tabs.map(({ key, label, icon: Icon }) => {
-        const active = workspace === 'utility' ? utility === key : btm === key;
-        return <button type="button" key={key} aria-current={active ? 'page' : undefined}
-          onClick={() => {
-            if (workspace === 'utility' && key !== 'study') setUtility(key);
-            else if (workspace === 'btm' && (key === 'profiles' || key === 'study')) setBtm(key);
-            if (key === 'hybrid') setOpenedHybrid(true);
-            if (key === 'study') setOpenedBtm(true);
-          }}
-          className={`flex items-center gap-2 whitespace-nowrap border-b-2 py-3 text-sm ${active ? 'border-sky-400 text-sky-200' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
-          <Icon size={16} />{label}
-        </button>;
-      })}
-    </nav>
     <div hidden={!standalone}>{children}</div>
-    <main hidden={standalone} className="mx-auto max-w-[1440px] px-6 py-7">
-      {!catalog && <div className="mb-4 space-y-2">
-        {error ? <><ErrorMessage error={error} /><button type="button" className={secondary} onClick={() => { setError(''); setAttempt(attempt + 1); }}>Reload profile catalog</button></> :
-          <p role="status" className="text-sm text-slate-400">Loading profile catalog…</p>}
+    <main hidden={standalone} className="flex-study other-space mx-auto max-w-[1440px] px-6 py-6">
+      {profiles&&<section className="space-y-4 mb-5"><h1>Data library</h1>
+        {study?<MarketPreview study={study} compact={false}/>:<p>Preview prices in Standalone BESS to inspect market coverage.</p>}
+      </section>}
+      {workspace!=='screen'&&!catalog&&<div className="mb-4 space-y-2">
+        {error?<><ErrorMessage error={error}/><button className={secondary} onClick={()=>{setError('');setAttempt(attempt+1);}}>Reload profile catalog</button></>:<p role="status">Loading profile catalog…</p>}
       </div>}
-      <Suspense fallback={<p role="status" className="text-sm text-slate-400">Loading workspace…</p>}>
-        {openedHybrid && <div hidden={!hybrid}><UtilityHybrid catalog={catalog} /></div>}
-        {catalog && profiles && <PvProfiles catalog={catalog} />}
-        {openedBtm && catalog && <div hidden={!btmStudy}><BehindMeter catalog={catalog} /></div>}
+      <Suspense fallback={<p role="status">Loading workspace…</p>}>
+        {openedScreen&&<div hidden={workspace!=='screen'}><OpportunityScreen study={study}/></div>}
+        {catalog&&openedHybrid&&<div hidden={workspace!=='hybrid'}><UtilityHybrid catalog={catalog}/></div>}
+        {catalog&&profiles&&<PvProfiles catalog={catalog}/>}
+        {catalog&&openedBtm&&<div hidden={workspace!=='btm'}><BehindMeter catalog={catalog}/></div>}
       </Suspense>
     </main>
   </div>;

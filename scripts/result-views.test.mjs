@@ -336,3 +336,124 @@ test('daily and quarter-hour exports contain exactly the selected population and
   assert.equal(days.reduce((sum, r) => sum+(r.total_revenue_eur ?? 0), 0), 45);
   assert.ok(days.every(r => r.date.startsWith('2025-01')));
 });
+
+const insightSource = await readFile(new URL('../src/lib/insights.ts', import.meta.url), 'utf8');
+const insightJs = ts.transpileModule(insightSource, {compilerOptions: {target:ts.ScriptTarget.ES2022, module:ts.ModuleKind.ESNext}}).outputText;
+const {drivers,statistics} = await import('data:text/javascript;base64,'+Buffer.from(insightJs).toString('base64'));
+
+test('incremental drivers match common dates, reconcile cash and identify the best date',()=>{
+  const small = {daily:[{date:'2025-01-03',sales:10,negativeSales:0,negativeBuys:5,purchases:-2,wearCost:3,wearAdjustedMargin:10},
+    {date:'2025-05-11',sales:35,negativeSales:0,negativeBuys:10,purchases:0,wearCost:5,wearAdjustedMargin:40}]};
+  const large = {daily:[{...small.daily[1],sales:60,negativeBuys:20,wearCost:10,wearAdjustedMargin:70},small.daily[0]]};
+  const rows=drivers(large,small);
+  const x=statistics(rows);
+  assert.equal(x.total,30);
+  assert.equal(x.topTen,null);
+  assert.equal(x.summer,1);
+  assert.equal(x.flat,1);
+  assert.equal(x.ranked[0].date,'2025-05-11');
+  assert.equal(x.ranked[0].wearCost,-5);
+  assert.equal(x.ranked[0].negativeBuys,10);
+  assert.throws(()=>drivers(large,{daily:[]}));
+});
+
+test('concentration is undefined on flat studies and excludes unmodelled days',()=>{
+  const rows=Array.from({length:11},(_,i)=>({date:'2025-05-'+String(i+1).padStart(2,'0'),margin:10}));
+  assert.equal(statistics(rows).topTen,10/11);
+  assert.equal(statistics(rows).summer,null);
+  assert.equal(statistics(rows.map(d=>({...d,margin:0}))).topTen,null);
+});
+
+const screeningSource = await readFile(new URL('../src/lib/screen.ts',import.meta.url),'utf8');
+const screeningJS = ts.transpileModule(screeningSource, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+const screen = await import('data:text/javascript;base64,'+Buffer.from(screeningJS).toString('base64'));
+test('missing project charges differ from zero and invalid assumptions block export',()=>{
+  assert.equal(screen.blank.energy,null);
+  assert.equal(screen.validCosts(screen.example),true);
+  assert.equal(screen.validCosts({...screen.blank,discount:0,energy:0}),true);
+  for(const entry of [{life:0},{life:1.5},{discount:-1},{availability:101},{realisation:null}]){
+    assert.equal(screen.validCosts({...screen.example,...entry}),false);
+  }
+});
+test('concentration ranks added margin by date and separates negative days from cash income',()=>{
+  const row=(date,wearAdjustedMargin,negativeBuys=0)=>({date,wearAdjustedMargin,negativeBuys});
+  const large={daily:[row('a',100,11),row('b',60),row('c',40)]};
+  const small={daily:[row('c',20),row('b',20),row('a',90,4)]};
+  const risk=screen.exposure(large,small,{a:[-5,10],b:[0],c:[80]},1);
+  assert.equal(risk.total,70);
+  assert.equal(risk.remaining,30);
+  assert.equal(risk.share,1/7);
+  assert.equal(risk.direct,.1);
+  assert.equal(screen.exposure(large,undefined,{},3).remaining,null);
+  assert.equal(screen.exposure(large,large,{},1).share,null);
+});
+
+const workspaceSource=await readFile(new URL('../src/lib/workspace.ts',import.meta.url),'utf8');
+const workspaceJs=ts.transpileModule(workspaceSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+const workspace=await import('data:text/javascript;base64,'+Buffer.from(workspaceJs).toString('base64'));
+
+test('worst shortcut follows the selected battery, including when a different case wins at 4h',()=>{
+  const tests=[[10,20,1],[9,4,50],[8,7,30]].map((values,id)=>({id,scenarios:values.map(wearAdjustedMargin=>({wearAdjustedMargin}))}));
+  assert.equal(workspace.worstCase(tests,1).id,1);
+  assert.equal(workspace.worstCase(tests,2).id,0);
+  assert.equal(workspace.worstCase([],0),undefined);
+});
+test('scope includes only matching dates and recalculates adjacent increments',()=>{
+  const sizes=[1,2].map(n=>({battery:{capacityMWh:n,maxPowerMW:1},addedMWh:n-1,
+    daily:['2025-03-31','2025-05-01','2025-05-02'].map(date=>({date,wearCost:n,totalRevenue:51*n,wearAdjustedMargin:50*n,cycles:1}))}));
+  const may=workspace.inPeriod(sizes,'2025-05');
+  assert.equal(may[1].daily.length,2);
+  assert.equal(may[1].incremental,100);
+  assert.equal(may[1].cycles,2);
+  assert.equal(may[1].perMWh,100);
+  assert.equal(sizes[1].daily.length,3);
+  assert.equal(workspace.inPeriod(sizes,''),sizes);
+});
+test('history thresholds count calendar years and show clock-change exclusions',()=>{
+  const coverage={includedDates:Array.from({length:363},(_,i)=>new Date(Date.UTC(2024,0,i+1)).toISOString().slice(0,10)),
+    excludedDates:[{date:'2024-12-30',reasons:['Clock-change day']},{date:'2024-12-31',reasons:['gap']}]};
+  assert.equal(workspace.history(coverage).years,1);
+  assert.equal(workspace.history(coverage).other,1);
+  assert.equal(workspace.history(coverage,'2024-05').label,'Exploratory');
+  coverage.includedDates.pop();
+  assert.equal(workspace.history(coverage).years,0);
+});
+test('concentration handles losses, rounded-up 5%, ties and zero net',()=>{
+  const c=workspace.concentration([3,5,5,-3].map((margin,i)=>({margin,date:String(i)})));
+  assert.equal(c.half,1);
+  assert.equal(c.share,50);
+  assert.equal(c.points[1].date,'1');
+  assert.equal(c.points[3].share,130);
+  assert.equal(c.points.at(-1).share,100);
+  assert.equal(workspace.concentration([{date:'x',margin:0}]),null);
+});
+test('heatmap averages local intervals, retaining zero and negative values separately from gaps',()=>{
+  const days=[{date:'2025-05-02',schedule:[0,1].map(n=>({datetime:'2025-05-02T03:'+(n?'15':'00')+':00+02:00',chargeMW:n,dischargeMW:0,socStartMWh:n*2,trades:{daa:{price:-2*n}}}))}];
+  for(const [metric,expected] of Object.entries({chargeMW:.5,dischargeMW:0,socStartMWh:1,price:-1})){
+    const map=workspace.profile(days,metric);
+    assert.equal(map[4][3],expected);
+    assert.equal(map[3][3],null);
+    assert.equal(map[4][4],null);
+  }
+});
+
+test('duration sweeps include endpoints and reject truncated or excessive ranges',()=>{
+  assert.equal(workspace.durationRange(.5,8,.5).length,16);
+  assert.deepEqual(workspace.durationRange(.1,.3,.1),[.1,.2,.3]);
+  for(const args of [[0,2,1],[1,8,2],[1,25,1],[1,3,0],[1,NaN,1]])assert.deepEqual(workspace.durationRange(...args),[]);
+});
+test('historical statistics use only provided years and suppress single-year volatility',()=>{
+  assert.equal(workspace.annualStats([]),null);
+  assert.equal(workspace.annualStats([3]).deviation,null);
+  assert.deepEqual(workspace.annualStats([5,1]),{min:1,max:5,count:2,median:3,deviation:2});
+});
+test('filtered trade prices use signed cash and traded volume, with no price on an idle side',()=>{
+  const sizes=[{battery:{capacityMWh:1,maxPowerMW:1},daily:[
+    {date:'2025-01-31',buyMWh:10,buyEUR:1000},
+    {date:'2025-02-01',buyMWh:1,buyEUR:-5,sellMWh:0,sellEUR:0},
+    {date:'2025-02-02',buyMWh:3,buyEUR:45,sellMWh:0,sellEUR:0}
+  ]}];
+  const [row]=workspace.inPeriod(sizes,'2025-02');
+  assert.equal(row.buyPrice,10);
+  assert.equal(row.sellPrice,null);
+});

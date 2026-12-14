@@ -1,4 +1,4 @@
-import type { BessParameters, Market, RunState, StudyPreview } from '../types';
+import type { BessParameters, Market, RunState, StudyPreview, DeskWindow } from '../types';
 
 export class ApiError extends Error {
   status: number;
@@ -23,9 +23,10 @@ export async function request<T>(url: string, options?: RequestInit): Promise<T>
   }
   return data;
 }
-export function validateStudy(files: Partial<Record<Market, File>>, timezone: string, product: string) {
+export function validateStudy(files: Partial<Record<Market, File>>, timezone: string, product: string, desk?: DeskWindow) {
   const form = new FormData();
   Object.entries(files).forEach(([market, file]) => { if (file) form.append(market, file); });
+  if (desk) Object.entries(desk).forEach(([key, value]) => form.append(key, value));
   form.append('timezone', timezone); form.append('dayAheadProduct', product);
   return request<StudyPreview>('/api/studies', { method: 'POST', body: form });
 }

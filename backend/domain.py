@@ -191,7 +191,7 @@ def normalize_day(market: str, rows: list, day: date, zone: ZoneInfo, product: P
     return None, f"{market.upper()}: incomplete/unsupported delivery grid ({len(rows)} rows; expected {expectation})"
 
 
-def make_study(files: dict[str, tuple[str, bytes]], tz_name="Europe/Prague", product: Product = "auto") -> Study:
+def make_study(files: dict[str, tuple[str, bytes]], tz_name="Europe/Prague", product: Product = "auto", *, window=None, grid_errors=None) -> Study:
     if not files or any(m not in MARKETS for m in files):
         raise InputError("Upload at least one of the three market files.")
     if product not in ("auto", "60", "15"):
@@ -205,6 +205,10 @@ def make_study(files: dict[str, tuple[str, bytes]], tz_name="Europe/Prague", pro
         if market not in files:
             continue
         source = read_prices(market, *files[market], zone)
+        # A requested empty Desk window is a coverage result, not a damaged CSV.
+        if window and market == "daa" and [i["code"] for i in source.issues] == ["no_dates"]:
+            source.blocked = False
+            source.issues.clear()
         parsed[market] = source
         summary = source.summary
         issues.extend(source.issues)
@@ -245,6 +249,8 @@ def make_study(files: dict[str, tuple[str, bytes]], tz_name="Europe/Prague", pro
         summaries.append(summary)
     dates = [day for source in parsed.values() for day in source.groups]
     first, last = (min(dates), max(dates)) if dates else (None, None)
+    if window:
+        first, last = window
     if dates and (last - first).days > 366 * 50:
         for market, source in parsed.items():
             source.blocked = True
@@ -252,14 +258,18 @@ def make_study(files: dict[str, tuple[str, bytes]], tz_name="Europe/Prague", pro
                 f"Combined date coverage spans {first} to {last}, exceeding 50 years. Check the delivery years before running.", scope="file"))
         dates = []
     included, excluded, days = [], [], {}
-    for offset in range((last - first).days + 1 if dates else 0):
+    for offset in range((last - first).days + 1 if dates or window else 0):
         day = first + timedelta(days=offset)
         reasons = []
+        if grid_errors and day in grid_errors:
+            reasons.append(grid_errors[day])
         if clock_change(day, zone):
             reasons.append("Clock-change day: the original model requires 96 quarters")
         else:
             for market, source in parsed.items():
-                if source.blocked:
+                if market == "daa" and grid_errors and day in grid_errors:
+                    issues.append(diagnostic(market, source.summary["filename"], "desk_grid", grid_errors[day], day=day))
+                elif source.blocked:
                     reasons.append(f"{market.upper()}: file cannot be read safely; correct it or remove this market")
                 elif day not in normalized[market]:
                     reasons.append(failures[market].get(day, f"{market.upper()}: no data for this date"))

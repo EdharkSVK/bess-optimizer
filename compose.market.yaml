@@ -1,0 +1,26 @@
+# Optional local link. Only the private reader can see the existing Desk volume.
+services:
+  bess-optimizer:
+    environment:
+      ENTSOE_API_TOKEN: ${ENTSOE_API_TOKEN:-}
+      DESK_PRICE_URL: http://desk-prices:8091
+    networks: [default, prices]
+    depends_on:
+      - desk-prices
+  desk-prices:
+    image: python:3.11-slim-bookworm
+    command: ["python", "-B", "/reader.py"]
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    volumes:
+      - ./backend/desk_feed.py:/reader.py:ro
+      - desk-cache:/data:ro
+    networks: [prices]
+networks:
+  prices:
+    internal: true
+volumes:
+  desk-cache:
+    external: true
+    name: ${DESK_VOLUME:-energymarketstuff_market-data}

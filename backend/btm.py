@@ -168,8 +168,11 @@ def evaluate(request, size, year, load, factor, detail=False, average_day=None, 
     imported = grid.sum() if size else request.annualLoadMWh
     exported = export.sum()
     bill, receipts = imported * request.importTariff, exported * request.exportTariff
+    # Value the energy serving the load directly so large grid bills cannot round away savings.
+    avoided_import = direct + discharge
+    import_savings = avoided_import.sum() * request.importTariff
     metrics = dict(baselineBill=baseline, importCost=bill, exportReceipts=receipts, wear=wear,
-                   annualizedCapex=capex, fixedOpex=opex, netSavings=baseline - bill + receipts - wear - capex - opex,
+                   annualizedCapex=capex, fixedOpex=opex, netSavings=import_savings + receipts - wear - capex - opex,
                    peakImportMW=grid.max(), peakExportMW=export.max(), importedMWh=imported,
                    exportedMWh=exported, pvMWh=pv.sum(), curtailedMWh=curtail.sum(),
                    cycles=internal_discharge / battery.capacityMWh if battery else 0.0)
@@ -180,10 +183,10 @@ def evaluate(request, size, year, load, factor, detail=False, average_day=None, 
             # Average each complete scenario by UTC hour, then weight scenarios equally.
             average_day[key] += values.reshape(-1, 24).mean(axis=0)
     if earnings_curves is not None:
-        hourly_savings = (load - grid) * request.importTariff + export * request.exportTariff - discharge * wear_rate / eta
+        hourly_savings = avoided_import * request.importTariff + export * request.exportTariff - discharge * wear_rate / eta
         daily_savings = hourly_savings.reshape(-1, 24).sum(axis=1)
         cumulative = np.cumsum(daily_savings - (capex + opex) / len(daily_savings))
-        # The annual result uses the requested annual load, with roundoff from hourly normalization removed.
+        # Keep the end of the cumulative series identical to the annual result.
         cumulative[-1] = metrics["netSavings"]
         earnings_curves.append(cumulative)
     if detail:

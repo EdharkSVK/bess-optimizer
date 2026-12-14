@@ -67,7 +67,10 @@ function ProfileSelection({ label, options, values, onChange }: {
 }
 
 function BtmResults({ result, id, mode }: { result: BtmResult; id: string; mode: string }) {
-  const [candidate, setCandidate] = useState(result.ranking[0]);
+  const bestProjectIndex = result.ranking.find(index => result.candidates[index].size !== null);
+  // The manual study lists benchmarks first and the user's configuration last.
+  const initialCandidate = mode === 'manual' ? result.candidates.length - 1 : bestProjectIndex ?? result.ranking[0];
+  const [candidate, setCandidate] = useState(initialCandidate);
   const [year, setYear] = useState(result.years.at(-1)!);
   const [site, setSite] = useState(result.sites[0]);
   const [metric, setMetric] = useState<BtmMetric>('netSavings');
@@ -104,6 +107,10 @@ function BtmResults({ result, id, mode }: { result: BtmResult; id: string; mode:
   const energyFilename = view === 'average' ? 'btm-energy-all-scenarios.csv'
     : `btm-energy-${view === 'day' ? day : `${periodStart}-to-${periodEnd}`}.csv`;
   const recommendation = result.candidates[result.ranking[0]];
+  const bestProject = bestProjectIndex === undefined ? undefined : result.candidates[bestProjectIndex];
+  const annualColumns: BtmMetric[] = ['baselineBill', 'importCost', 'exportReceipts', 'wear',
+    ...(result.costsIncluded ? ['annualizedCapex', 'fixedOpex'] as const : []),
+    'netSavings', 'peakImportMW', 'peakExportMW'];
   const selectedScenario = result.candidates[candidate].scenarios.find(row => row.year === year && row.site === site)!;
   const format = (key: BtmMetric, value: number) => ['baselineBill', 'importCost', 'exportReceipts', 'wear',
     'annualizedCapex', 'fixedOpex', 'netSavings'].includes(key) ? money(value) : number(value);
@@ -142,9 +149,14 @@ function BtmResults({ result, id, mode }: { result: BtmResult; id: string; mode:
         · {number(result.setup.importTariff)} EUR/MWh import · {number(result.setup.exportTariff)} EUR/MWh export
         {result.setup.exportLimitMW !== null && ` · ${number(result.setup.exportLimitMW)} MW export limit`}
       </p>
-      {mode === 'sizing' && <p className="rounded-lg bg-emerald-400/10 p-3 text-sm text-emerald-200">
-        Recommended size · {recommendation.label} · {recommendation.size ? `${recommendation.size.pvMWp} MWp PV / ${recommendation.size.batteryMW} MW / ${recommendation.size.batteryMWh} MWh` : 'Grid only'} · {money(recommendation.summary.netSavings.median)} median net annual savings
-      </p>}
+      {mode === 'sizing' && (recommendation.size ?
+        <p className="rounded-lg bg-emerald-400/10 p-3 text-sm text-emerald-200">
+          Best tested size · {recommendation.label} · {recommendation.size.pvMWp} MWp PV / {recommendation.size.batteryMW} MW / {recommendation.size.batteryMWh} MWh · {money(recommendation.summary.netSavings.median)} median net annual savings
+        </p> :
+        <div className="space-y-1 rounded-lg bg-amber-400/10 p-3 text-sm text-amber-100">
+          <p>Grid only ranks first at {money(0)} median net annual savings. The study measures each configuration against this baseline.</p>
+          {bestProject && <p>Best tested project · {bestProject.label} · {money(bestProject.summary.netSavings.median)} median net annual savings</p>}
+        </div>)}
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="text-sm text-slate-300">Inspect configuration<select className={field} value={candidate}
           onChange={e => setCandidate(Number(e.target.value))}>{result.candidates.map((item, index) => <option key={item.label} value={index}>{item.label}</option>)}</select></label>
@@ -212,12 +224,12 @@ function BtmResults({ result, id, mode }: { result: BtmResult; id: string; mode:
       <h3 className="text-lg font-semibold">Annual details</h3>
       <div className="overflow-auto"><table className="w-full min-w-[500px] text-sm">
         <thead className="border-b border-white/15 text-left text-slate-400"><tr><th className="py-2 pr-3">Configuration</th>
-          {(['baselineBill', 'importCost', 'exportReceipts', 'wear', 'netSavings', 'peakImportMW', 'peakExportMW'] as const).map(key =>
+          {annualColumns.map(key =>
             <th key={key} className="px-2 text-right font-normal">{key === 'netSavings' ? 'Median net annual savings' : btmMetrics[key]}</th>)}</tr></thead>
         <tbody>{result.ranking.map(index => { const item = result.candidates[index]; return <tr key={item.label} className="border-b border-white/10">
           <th scope="row" className="py-3 pr-3 text-left font-medium text-slate-100">{item.label}{item.size &&
             <span className="mt-0.5 block whitespace-nowrap text-xs font-normal text-slate-400">{item.size.pvMWp} MWp / {item.size.batteryMW} MW / {item.size.batteryMWh} MWh</span>}</th>
-          {(['baselineBill', 'importCost', 'exportReceipts', 'wear', 'netSavings', 'peakImportMW', 'peakExportMW'] as const).map(key =>
+          {annualColumns.map(key =>
             <td key={key} className={`px-2 text-right tabular-nums ${key === 'netSavings' ? 'font-semibold text-emerald-200' : ''}`}>
               {format(key, item.summary[key][key === 'netSavings' ? 'median' : 'mean'])}</td>)}
         </tr>; })}</tbody>
@@ -247,6 +259,10 @@ export default function BehindMeter({ catalog }: { catalog: Catalog }) {
   const resultsHeading = useRef<HTMLHeadingElement>(null);
   const job = useSolarJob<BtmResult>();
   const sizes = mode === 'manual' ? [manual] : sizing;
+  const hasBattery = sizes.some(size => Number(size.batteryMW) > 0);
+  const invalidBatterySizes = sizes.map(({ batteryMW, batteryMWh }) =>
+    batteryMW !== '' && batteryMWh !== '' && (Number(batteryMW) === 0) !== (Number(batteryMWh) === 0));
+  const hasInvalidBatterySize = invalidBatterySizes.includes(true);
   const haveData = catalog.years.length > 0 && catalog.loadSites.length > 0;
   const scenarioCount = (years?.length ?? catalog.years.length) * (sites?.length ?? catalog.loadSites.length);
   const showCosts = mode === 'sizing' || includeCosts;
@@ -262,12 +278,13 @@ export default function BehindMeter({ catalog }: { catalog: Catalog }) {
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (hasInvalidBatterySize) return;
     setRunMode(mode);
     showMobileView('results');
     void job.start('/api/btm/runs', {
       technology, mode, annualLoadMWh: Number(annualLoadMWh), importTariff: Number(importTariff),
       exportTariff: Number(exportTariff), exportLimitMW: exportLimitMW === '' ? null : Number(exportLimitMW),
-      battery, years: years?.map(Number), sites,
+      battery: hasBattery ? battery : undefined, years: years?.map(Number), sites,
       sizes: sizes.map(size => Object.fromEntries(Object.entries(size).map(([key, value]) => [key, Number(value)]))),
       costs: showCosts ? Object.fromEntries(projectFields.map(([key]) => [key, Number(costs[key]) / (key === 'discountRate' ? 100 : 1)])) : null,
     });
@@ -317,6 +334,7 @@ export default function BehindMeter({ catalog }: { catalog: Catalog }) {
           </section>
           <section className={`${panel} space-y-3`}>
             <h3 className="font-medium">{mode === 'manual' ? 'System size' : 'Candidate sizes'}</h3>
+            {mode === 'sizing' && <p className="text-xs text-slate-400">Enter the sizes you want to compare against grid-only supply.</p>}
             <p className="text-xs text-slate-400">For PV only, use zero for both battery dimensions.</p>
             {sizes.map((size, index) => <div key={index}
               className={`grid items-end gap-3 sm:grid-cols-3 lg:grid-cols-1 ${mode === 'sizing' ? 'rounded-lg border border-white/10 p-3' : ''}`}>
@@ -324,16 +342,20 @@ export default function BehindMeter({ catalog }: { catalog: Catalog }) {
                 value={size.pvMWp} min={.000001} onChange={v => changeSize(index, 'pvMWp', v)} />
               <NumberField label="Battery power (MW)" value={size.batteryMW} onChange={v => changeSize(index, 'batteryMW', v)} />
               <NumberField label="Usable battery energy (MWh)" value={size.batteryMWh} onChange={v => changeSize(index, 'batteryMWh', v)} />
+              {invalidBatterySizes[index] && <p role="alert" className="text-xs text-rose-200 sm:col-span-3 lg:col-span-1">
+                Set battery power and usable energy both to zero or both above zero.
+              </p>}
               {mode === 'sizing' && sizing.length > 1 && <button type="button" className={secondary}
                 onClick={() => setSizing(sizing.filter((_, i) => i !== index))}>Remove</button>}
             </div>)}
             {mode === 'sizing' && <button type="button" className={secondary} disabled={sizing.length >= 12}
               onClick={() => setSizing([...sizing, { pvMWp: '1', batteryMW: '0', batteryMWh: '0' }])}>Add candidate</button>}
-            {sizes.some(size => Number(size.batteryMW) > 0) && <details className="border-t border-white/10 pt-3">
+            {hasBattery && <details className="border-t border-white/10 pt-3">
               <summary className="cursor-pointer text-sm font-medium">Battery efficiency, wear and daily throughput</summary>
               <div className="mt-3 grid gap-3 sm:grid-cols-3 lg:grid-cols-1">
                 <BatteryFields value={battery} setValue={setBattery} dimensions={false} />
               </div>
+              <p className="mt-2 text-xs text-slate-400">Leave the daily cycle limit blank for unlimited cycling. Zero disables cycling.</p>
             </details>}
           </section>
           <section className={`${panel} space-y-4`}>
@@ -355,7 +377,7 @@ export default function BehindMeter({ catalog }: { catalog: Catalog }) {
                 target="_blank" rel="noreferrer">{catalog.loadSource.name}</a> · {catalog.loadSource.license}.</p>
             </details>
           </section>
-          <button className={`${action} flex w-full items-center justify-center gap-2`} type="submit" disabled={!scenarioCount}>
+          <button className={`${action} flex w-full items-center justify-center gap-2`} type="submit" disabled={!scenarioCount || hasInvalidBatterySize}>
             <Play size={16} aria-hidden="true" />{job.busy ? 'Calculating…' : `Run ${mode === 'sizing' ? 'size comparison' : 'BtM study'}`}
           </button>
         </fieldset>

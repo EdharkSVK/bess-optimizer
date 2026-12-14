@@ -31,3 +31,6 @@ __pycache__
 *.njsproj
 *.sln
 *.sw?
+
+# Local market study exports
+outputs/FlexOptima-*.xlsx

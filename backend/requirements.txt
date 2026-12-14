@@ -9,3 +9,5 @@ tzdata==2025.2
 # Pin the HTTP/schema stack tested with this wrapper as well.
 pydantic==2.14.1
 starlette==0.46.2
+
+XlsxWriter==3.2.9

@@ -4,3 +4,14 @@ services:
     ports:
       - "127.0.0.1:8082:8000"
     restart: unless-stopped
+    # Leave CPU time for the solver readiness check during multi-market batches.
+    healthcheck:
+      timeout: 15s
+      start_period: 30s
+    environment:
+      FLEX_LIBRARY: /studies/library.sqlite
+    volumes:
+      - flex-studies:/studies
+
+volumes:
+  flex-studies:

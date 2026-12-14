@@ -85,6 +85,16 @@ def test_btm_daily_limit_and_loss():
     assert soc[0] == soc[-1] == 0
 
 
+def test_btm_zero_cycle_limit_preserves_direct_use_and_export():
+    load = np.array([1., 2.])
+    pv = np.array([3., 0.])
+    battery = Battery(maxCyclesPerDay=0)
+    direct, charge, discharge, export, soc = dispatch(2021, load, pv, battery, 100, 25, export_limit=1)
+    assert direct.tolist() == [1, 0]
+    assert export.tolist() == [1, 0]
+    assert not (charge.any() or discharge.any() or soc.any())
+
+
 def test_pv_only_billing_and_sizing_cost():
     req = BtmRequest(technology="industrial", annualLoadMWh=4, importTariff=100, exportTariff=30,
                      sizes=[Size(pvMWp=2, batteryMW=1, batteryMWh=4)])
@@ -97,6 +107,14 @@ def test_pv_only_billing_and_sizing_cost():
     assert fixed_cost(req.sizes[0], costs) == (36, 10)
 
 
+def test_btm_savings_preserve_small_avoided_imports():
+    size = Size(pvMWp=.001)
+    request = BtmRequest(technology="industrial", annualLoadMWh=2e14, importTariff=140, exportTariff=0,
+                         sizes=[size])
+    metrics = evaluate(request, size, 2021, np.array([1e14, 1e14]), np.array([.5, 0.]))
+    assert metrics["netSavings"] == pytest.approx(.07)
+
+
 def wait_job(client, response):
     assert response.status_code == 202, response.text
     run_id = response.json()["runId"]
@@ -107,6 +125,26 @@ def wait_job(client, response):
         assert run["status"] != "failed", run
         time.sleep(.025)
     pytest.fail("Background solar job expired in test")
+
+
+@pytest.mark.parametrize(("import_tariff", "pv_capex", "ranking", "project_savings"), [
+    (100, 10_000, [1, 0, 2], [1_650, -6_350]),
+    (100, 100_000, [0, 1, 2], [-16_350, -96_350]),
+    (0, 0, [0, 1, 2], [0, 0]),
+])
+def test_btm_sizing_ranks_projects_against_grid_only(catalog, import_tariff, pv_capex, ranking, project_savings):
+    with TestClient(create_app(profile_path=catalog.path)) as client:
+        _, result = wait_job(client, client.post("/api/btm/runs", json={
+            "mode": "sizing", "technology": "industrial", "annualLoadMWh": 876,
+            "importTariff": import_tariff, "exportTariff": 50, "exportLimitMW": 0,
+            "years": [2021], "sites": ["LG 01"], "sizes": [{"pvMWp": .2}, {"pvMWp": 1}],
+            "costs": {"pvCapexPerMWp": pv_capex, "batteryCapexPerMW": 0, "batteryCapexPerMWh": 0,
+                      "pvOpexPerMWpYear": 0, "batteryOpexPerMWhYear": 0,
+                      "pvLifeYears": 1, "batteryLifeYears": 1, "discountRate": 0},
+        }))
+    assert result["ranking"] == ranking
+    assert [row["summary"]["netSavings"]["median"] for row in result["candidates"]] == pytest.approx([0, *project_savings])
+    assert all(row["summary"]["exportedMWh"]["max"] == 0 for row in result["candidates"])
 
 
 def test_btm_run_and_dispatch_api(catalog):
