@@ -61,6 +61,26 @@ def prepare(study, cfg, files, progress, cancel, *, preview=False):
                                      coverage=coverage, prices=price_summary(days, cfg), blocks=len(dates)*1440//cfg.blockMinutes, sources=sources))
 
 
+def select_services(frozen, options):
+    """Reuse a strict subset without exposing removed awards to the solver."""
+    info = frozen["info"]
+    original = info["config"]
+    selected = options["services"]
+    if not set(selected).issubset(original["services"]) or dict(original, services=selected) != options:
+        raise ValueError("Saved reserve inputs do not match these settings.")
+    if not all(info["coverage"].get(k) for k in selected):
+        raise ValueError("Each selected reserve needs at least one complete block.")
+    if original == options:
+        return frozen
+    days = {day: {k: row[k] if k in selected else [None]*96 for k in reserve.SERVICES}
+            for day, row in frozen["days"].items()}
+    subset = dict(info, config=options, coverage={k:info["coverage"][k] for k in selected})
+    if "prices" in info:
+        subset["prices"] = [{k:v for k,v in row.items() if k=="date" or k in selected}
+                            for row in info["prices"]]
+    return dict(days=days, info=subset)
+
+
 def delivery(row, battery):
     # Keep financial energy trades separate from activation and net physical power.
     q = row["scheduledMW"]

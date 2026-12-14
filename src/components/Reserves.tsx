@@ -1,3 +1,4 @@
+import {marketColors} from '../types';
 import {useState} from 'react';
 import {Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis} from 'recharts';
 import {chartTick,compact,dateLabel,euro,tip} from '../lib/format';
@@ -81,7 +82,7 @@ function Output({r,analysis}:{r:ReserveResult;analysis:Props['analysis']}){
   const incomplete=c.services.some(k=>r.coverage[k]!==r.blocks);
   const metrics=[['Day-ahead alone',t.baseEUR],['With reserves',t.marginEUR],['Net uplift',t.upliftEUR],['Forgone arbitrage',t.opportunityEUR]] as const;
   const series=mode==='dispatch'?[['scheduledMW','Day-ahead','#74adce'],['actualMW','Physical','#002c5f']]:
-    [['upMW','aFRR+','#155cb4'],['downMW','aFRR−','#cb8520'],['fcrMW','FCR','#238b8d']];
+    [['upMW','aFRR+',marketColors.up],['downMW','aFRR−',marketColors.down],['fcrMW','FCR',marketColors.fcr]];
   return <>
     <section className="size-panel space-y-3">
       <div className="row-line"><h2>Last result · {r.battery.maxPowerMW} MW / {r.battery.capacityMWh} MWh</h2>

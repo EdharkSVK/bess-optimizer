@@ -1,14 +1,20 @@
-import {useState} from 'react';
+import {CartesianGrid,Line,LineChart,ResponsiveContainer,Tooltip,XAxis,YAxis} from 'recharts';
+import {useEffect,useState} from 'react';
 import {blank,example,fields,money} from '../lib/screen';
-import type {SearchInputs, SizeSearch} from '../types';
+import type {SearchInputs,SizeSearch,RankedCell,Costs,Ranking,OptimizationResult} from '../types';
+import {request} from '../lib/api';
+import {chartTick,compact,euro,tip} from '../lib/format';
+import {Popover} from './StudyTools';
+import type {PeriodGrain} from '../lib/resultViews';
+import StudyResults from './StudyResults';
 
 const fmt=(x:number)=>x.toLocaleString('en-GB',{maximumFractionDigits:4});
-export function SearchSetup({value,change}:{value:SearchInputs;change:(next:SearchInputs)=>void}){
+export function SearchSetup({value,change,automatic=true}:{automatic?:boolean;value:SearchInputs;change:(next:SearchInputs)=>void}){
   const {costs}=value;
   return <div className="space-y-3">
-    <div className="case-fields">{([['stepMW','Power step · MW'],['budget','Budget · €']] as const).map(([k,label])=>
+    {automatic&&<div className="case-fields">{([['stepMW','Power step · MW'],['budget','Budget · €']] as const).map(([k,label])=>
       <label key={k}>{label}<input type="number" step="any" min=".01" placeholder="Required"
-        value={Number.isFinite(value[k])?value[k]:''} onChange={e=>change({...value,[k]:e.target.valueAsNumber})}/></label>)}</div>
+        value={Number.isFinite(value[k])?value[k]:''} onChange={e=>change({...value,[k]:e.target.valueAsNumber})}/></label>)}</div>}
     <div className="row-line"><h2>Investment costs</h2>
       <button className="text-action" onClick={()=>change({...value,budget:value.budget||1500000,costs:example})}>Load example</button></div>
     {costs.illustrative&&<div className="row-line"><span className="case-tag">Illustrative inputs</span>
@@ -17,45 +23,134 @@ export function SearchSetup({value,change}:{value:SearchInputs;change:(next:Sear
       <input type="number" step={k==='life'?1:'any'} min={k==='life'?1:0} max={i>=4?100:1e12} placeholder="Required"
         value={costs[k]??''} onChange={e=>change({...value,costs:{...costs,[k]:e.target.value===''?null:e.target.valueAsNumber}})}/>
     </label>)}</div>
-    <p className="sub">Test each step and the grid limit. Rank affordable sizes by net contribution after wear, fixed costs and capital recovery for the study period.</p>
+    <p className="sub">{automatic?'Test each step and the grid limit. Rank affordable sizes by net contribution after wear, fixed costs and capital recovery.':'Fixed annual costs and capital recovery are prorated to modelled days.'}</p>
   </div>;
 }
 
-export function SearchGrid({search,power,inspect}:{search:SizeSearch;power:number;inspect:(index:number)=>void}){
-  const {grid,durations,costs}=search;
-  const powers=[...new Set(grid.map(c=>c.mw))];
-  const winner=grid.filter(c=>c.mw===power&&c.eligible)[search.index];
-  const [picked,pick]=useState(winner);
-  const max=Math.max(1,...grid.map(c=>Math.abs(c.net??0)));
-  const selected=grid.filter(c=>c.mw===power&&c.eligible).indexOf(picked);
+const size=(r:RankedCell)=>fmt(r.mw)+' MW / '+fmt(r.mwh)+' MWh';
+
+function CandidateDispatch({url}:{url:string}){
+  const [detail,loaded]=useState<OptimizationResult>();
+  const [error,warn]=useState('');
+  const [period,select]=useState('');
+  const [grain,group]=useState<PeriodGrain>('day');
+  useEffect(()=>{
+    const controller=new AbortController();
+    request<OptimizationResult>(url,{signal:controller.signal}).then(d=>{if(!controller.signal.aborted)loaded(d);})
+      .catch(e=>{if(!controller.signal.aborted)warn(e.message);});
+    return ()=>controller.abort();
+  },[url]);
+  return detail?<StudyResults pair={[]} dispatch result={detail} month="" selectedPeriod={period} setSelectedPeriod={select}
+    detailGrain={grain} setDetailGrain={group}/>:<p role="status">{error||'Loading dispatch…'}</p>;
+}
+
+function BudgetFrontier({data,budget,select}:{data:Ranking;budget:number;select:(id:number)=>void}){
+  const [limit,setLimit]=useState(budget);
+  const choices=data.frontier.map(i=>data.cells[i]);
+  const chosen=choices.filter(c=>c.capex<=limit).at(-1);
+  const rows=[{budget:0,net:0},...choices.map(c=>({budget:Math.min(budget,c.capex),net:c.net!}))];
+  const last=rows.at(-1)!;
+  if(last.budget<budget)rows.push({...last,budget});
   return <section className="size-panel space-y-3">
-    <div className="row-line"><h2>Net contribution by size</h2>
-      <span className="case-tag">{search.tested} tested · {grid.length-search.tested} over budget</span></div>
-    <p className="sub">Full study · {fmt(search.limitMW)} MW grid limit · {money(search.budget)} budget · {costs.illustrative?'Illustrative costs':'Original costs'}</p>
-    <p><b>{search.positive?'Best tested size':'No positive net contribution'}</b> · {fmt(winner.mw)} MW / {fmt(winner.mwh)} MWh · {money(winner.net)}
-      {!search.positive&&' · Keeping the capital uninvested returns €0 in this comparison.'}</p>
-    <div className="overflow-auto"><table className="choice-grid" aria-label="Full study net contribution by power and duration">
-      <thead><tr><th>Grid power</th>{durations.map(h=><th key={h}>{fmt(h)} h</th>)}</tr></thead>
-      <tbody>{powers.map((mw,i)=><tr key={mw}><th>{fmt(mw)} MW</th>
-        {grid.slice(i*durations.length,(i+1)*durations.length).map(c=>{
-          const strength=Math.abs(c.net??0)/max;
-          return <td key={c.hours}><button aria-pressed={picked===c} onClick={()=>pick(c)}
-            style={{background:c.net==null?'#f0f3f6':`hsl(${c.net<0?8:174} 55% ${96-64*strength}%)`,color:strength>.63?'white':'#153451'}}
-            aria-label={fmt(c.mw)+' MW, '+fmt(c.mwh)+' MWh, '+(c.eligible?money(c.net):'over budget')}>
-            {c===winner?'★ ':''}{c.eligible?money(c.net):'Over budget'}</button></td>;
-        })}</tr>)}</tbody>
-    </table></div>
+    <div className="row-line"><h2>Profitability frontier</h2><strong>{money(limit)} budget</strong></div>
+    <p className="sub">Best period net within each budget, including the €0 option. Based on calculated sizes only.</p>
+    <ResponsiveContainer width="100%" height={194}>
+      <LineChart data={rows} margin={{left:2,right:16,top:12,bottom:3}}>
+        <CartesianGrid vertical={false} stroke="#e1e9f1"/>
+        <YAxis tick={chartTick} tickFormatter={compact} width={54}/>
+        <XAxis type="number" domain={[0,budget]} dataKey="budget" tick={chartTick} tickFormatter={v=>'€'+compact(v)} minTickGap={24}/>
+        <Tooltip contentStyle={tip} labelFormatter={v=>'Budget '+money(Number(v))} formatter={v=>[euro(Number(v)),'Net']}/>
+        <Line dataKey="net" type="stepAfter" stroke="#09816d" strokeWidth={2.5} dot={{r:3}} isAnimationActive={false}/>
+      </LineChart>
+    </ResponsiveContainer>
+    <input type="range" min={0} step="any" max={budget} value={limit} aria-label="Explore budget" aria-valuetext={money(limit)}
+      className="w-full" onChange={e=>setLimit(e.target.valueAsNumber)}/>
     <div className="row-line" aria-live="polite">
-      <strong>{fmt(picked.mw)} MW / {fmt(picked.mwh)} MWh</strong>
-      <span>CAPEX {money(picked.capex)}</span>
-      {picked.eligible?<><span>Revenue {money(picked.revenue)}</span><span>After wear {money(picked.margin)}</span>
-        <span>Net {money(picked.net)}</span><span>IRR {picked.irrPercent==null?'—':picked.irrPercent.toFixed(1)+'%'}</span></>:
-        <span>{money(picked.capex-search.budget)} over budget</span>}
-      {selected>=0&&<button className="outline-action" onClick={()=>inspect(selected)}>Inspect dispatch</button>}
+      {chosen?<><b>{size(chosen)} · {money(chosen.net)} net</b>
+        <button className="text-action" onClick={()=>select(chosen.id)}>Show in grid</button></>:<b>No investment · €0 net</b>}
     </div>
-    <p className="sub">Dispatch and investment details cover the affordable durations at {fmt(power)} MW. Use Edit inputs to run another power.</p>
-    <details><summary>Original cost assumptions</summary>
-      <div className="keyline flex-wrap mt-2">{fields.map(([key,label])=><span key={key}>{label} · {fmt(costs[key]!)}</span>)}</div>
-    </details>
   </section>;
+}
+
+type GridProps={search:SizeSearch;data?:Ranking;costs:Costs;change:(c:Costs)=>void;url:string;power:number};
+
+export function SearchGrid({search,data,costs,change,url,power}:GridProps){
+  const [selected,select]=useState<number>();
+  const [pinned,pin]=useState<number[]>([]);
+  const {durations,budget}=search;
+  const cells=data?.cells??[];
+  const winner=data&&cells[data.top[0]];
+  const picked=cells[selected??winner?.id??0];
+  const powers=[...new Set(cells.map(c=>c.mw))];
+  const max=Math.max(1,...cells.filter(c=>c.eligible).map(c=>Math.abs(c.net??0)));
+  const comparison=pinned.length?pinned:data?.top??[];
+  const summary=winner?winner.net!>0?'Highest tested net':'No positive net contribution':'No affordable tested sizes';
+  const edit=costs.mode==='parametric';
+  const options=edit?costs:search.costs;
+  function show(id:number){
+    select(id);document.getElementById('size-matrix')?.scrollIntoView({block:'start'});
+  }
+  return <div className="space-y-4">
+    <section className="size-panel space-y-3">
+      <div className="row-line"><h2>Cost sensitivity</h2>
+        <button className="text-action" onClick={()=>change({...search.costs,offers:costs.offers})}>Restore search costs</button>
+      </div>
+      <div className="live-costs">{fields.slice(0,4).map(([k,label])=><label key={k}>{label}
+        <input type="number" min={0} max={1e12} step="any" value={options[k]??''}
+          onChange={e=>change({...options,offers:costs.offers,[k]:e.target.value===''?null:e.target.valueAsNumber})}/>
+      </label>)}</div>
+      <p className="sub">Full study · {money(budget)} budget · {options.illustrative?'Illustrative costs · ':''}Edits update Investment and re-rank calculated sizes with dispatch held fixed. {data&&!data.current&&'Showing original search costs until parametric inputs are complete.'}</p>
+      {!!data?.untested&&<p className="notice">{data.untested} newly affordable {data.untested===1?'size needs':'sizes need'} dispatch. Use Edit inputs to calculate them.</p>}
+    </section>
+    {!data||!picked?<p role="status">Updating ranking…</p>:<>
+      <section id="size-matrix" className="size-panel space-y-3">
+        <div className="row-line"><div><h2>{summary}</h2>
+          {winner&&<p className="grid-winner">{size(winner)} · {money(winner.net)}{winner.net!<=0?' vs €0 for no build':''}</p>}</div>
+          <span className="case-tag">{search.tested} tested · {cells.filter(c=>!c.eligible).length} over budget</span>
+        </div>
+        <div className="overflow-auto"><table className="choice-grid power-grid" aria-label="Full study net contribution by power and duration">
+          <thead><tr><th>MW / h</th>{durations.map(h=><th key={h}>{fmt(h)} h</th>)}</tr></thead>
+          <tbody>{powers.map((mw,i)=><tr key={mw}><th>{fmt(mw)} MW</th>
+            {cells.slice(i*durations.length,(i+1)*durations.length).map(c=>{
+              const strength=Math.abs(c.net??0)/max;
+              const priced=c.eligible&&c.tested;
+              const label=!c.eligible?'Over budget':c.tested?money(c.net):'Run needed';
+              return <td key={c.id}><button aria-pressed={picked===c} onClick={()=>select(c.id)}
+                style={{background:!priced?'#eff3f7':`hsl(${c.net!<0?8:174} 55% ${96-64*strength}%)`,color:priced&&strength>.88?'white':'#092d43'}}
+                aria-label={size(c)+', '+label}>{c===winner?'★ ':''}{label}</button></td>;
+            })}</tr>)}</tbody>
+        </table></div>
+        <div className="keyline flex-wrap"><span>★ Highest net</span><span><i style={{background:'#c44a42'}}/>Loss</span>
+          <span><i style={{background:'#09816d'}}/>Profit</span><span>Deeper colour means larger amounts.</span></div>
+        <div className="row-line selected-size" aria-live="polite">
+          <div><strong>{size(picked)} · {fmt(picked.hours)} h</strong>
+            <p className="sub">CAPEX {money(picked.capex)} · {picked.eligible?(picked.tested?'Period net '+money(picked.net):'Calculation needed'):money(picked.capex-budget)+' over budget'}</p></div>
+          {picked.tested&&<div className="flex flex-wrap gap-2">
+            <button className="outline-action" aria-pressed={pinned.includes(picked.id)} disabled={pinned.length>=5&&!pinned.includes(picked.id)}
+              onClick={()=>pin(old=>old.includes(picked.id)?old.filter(i=>i!==picked.id):[...old,picked.id])}>
+              {pinned.includes(picked.id)?'Unpin':'Pin to compare'}</button>
+            {search.allDispatch||picked.mw===power?<Popover key={picked.id} title={size(picked)+' · Dispatch'} trigger="Inspect dispatch" primary>
+              <CandidateDispatch url={url+'/candidate/'+picked.id}/></Popover>:<span className="sub">Rerun this older study for dispatch.</span>}
+          </div>}
+        </div>
+        <p className="sub">Inspect any tested cell here. The other tabs retain the original {fmt(power)} MW comparison.</p>
+      </section>
+      <section className="size-panel space-y-3">
+        <div className="row-line"><h2>{pinned.length?'Pinned sizes · '+pinned.length+'/5':'Top '+comparison.length+' affordable sizes'}</h2>
+          {pinned.length>0?<button className="text-action" onClick={()=>pin([])}>Show top five</button>:<span className="sub">Pin up to five grid cells for a custom comparison.</span>}</div>
+        {!comparison.length?<p>No calculated size fits this budget.</p>:<div className="overflow-auto"><table className="case-table shortlist">
+          <thead><tr><th>Configuration</th>{comparison.map(id=><th key={id}><button className="text-action" onClick={()=>show(id)}>{size(cells[id])}</button></th>)}</tr></thead>
+          <tbody>{(['hours','capex','revenue','margin','net','cycles','irrPercent','paybackYears'] as const).map((key,i)=>
+            <tr key={key} className={key==='net'?'emphasis':''}><th>{['Duration · h','CAPEX','Revenue','After wear','Period net','Full cycles','Project IRR','Payback · yr'][i]}</th>
+              {comparison.map(id=>{
+                const v=cells[id][key];
+                return <td key={id}>{v==null?'—':i>=1&&i<=4?money(v):fmt(v)+(key==='irrPercent'?'%':'')}</td>;
+              })}</tr>)}
+            <tr><th>Budget</th>{comparison.map(id=><td key={id}>{cells[id].eligible?'Within budget':'Over budget'}</td>)}</tr>
+          </tbody></table></div>}
+        {!data.annualYears&&<p className="sub">IRR and payback require whole years and at least 99% coverage of days and each reserve product.</p>}
+      </section>
+      <BudgetFrontier data={data} budget={budget} select={show}/>
+    </>}
+  </div>;
 }

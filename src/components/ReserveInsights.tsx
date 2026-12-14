@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { serviceLabels, type JointInfo, type Operation, type Scenario } from '../types';
+import { marketColors,serviceLabels, type JointInfo, type Operation, type Scenario } from '../types';
 import { chartTick, compact, dateLabel, euro, percent, tip } from '../lib/format';
 import { hours } from '../lib/screen';
 
-const colors={up:'#155cb4',down:'#b65b18',fcr:'#128076'};
+const colors=marketColors;
 const fmt=(n:number)=>n.toLocaleString('en-GB',{maximumFractionDigits:2});
 
 export function ChargeLimits({value,change,disabled,valid}:{

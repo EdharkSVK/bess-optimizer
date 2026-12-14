@@ -53,7 +53,9 @@ def candidates(base, durations, search, reserves):
 
 
 def search_sizes(study, context, progress, compare, search, grid, groups):
-    """Keep full detail only at the best tested power, with contiguous duration indices."""
+    """Retain each dispatch, leaving the duration tables at the original winning power."""
+    dispatch = {}
+    indices = {id(cell): i for i, cell in enumerate(grid)}
     winner = None
     rank = None
     offset = hits = 0
@@ -85,14 +87,19 @@ def search_sizes(study, context, progress, compare, search, grid, groups):
             cell.update(revenue=scenario["totalRevenue"], margin=scenario["wearAdjustedMargin"],
                         cycles=scenario["cycles"], net=price["net"], irrPercent=price["irrPercent"],
                         paybackYears=price["paybackYears"])
+            dispatch[indices[id(cell)]] = local["details"][scenario["index"]]
             score = (cell["net"], -cell["capex"], -cell["mw"], -cell["mwh"])
             if rank is None or score > rank:
                 rank = score
                 winner = (result, local["details"], batteries, scenario["index"])
     best, details, batteries, index = winner
     config = context["search"]
-    context.update(details=details, batteries=batteries, costs=search.costs)
+    # The original duration details are already stored in the normal dispatch table.
+    for i, cell in enumerate(grid):
+        if cell["mw"] == batteries[0].maxPowerMW:
+            dispatch.pop(i, None)
+    context.update(details=details, batteries=batteries, costs=search.costs, alternatives=dispatch)
     best.update(cachedDays=hits, finished=result["finished"],
-                search=dict(**config, grid=grid, tested=offset, index=index,
+                search=dict(**config, grid=grid, allDispatch=True, tested=offset, index=index,
                             annualYears=summary["annualYears"], positive=rank[0] > 0))
     return best

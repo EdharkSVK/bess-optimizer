@@ -75,3 +75,11 @@ def preview_prices(study):
     # Return native cadence only for common eligible dates. The browser never supplies solver prices.
     return {day: list(markets["daa"].prices[::markets["daa"].product_minutes // 15])
             for day, markets in study.days.items() if "daa" in markets}
+
+
+def study_preview(study):
+    """Provide the same chart inputs for included intraday products as for day-ahead."""
+    other = {m: {day: list(row[m].prices) for day, row in study.days.items() if m in row}
+             for m in study.preview["markets"] if m != "daa"}
+    return dict(studyId=study.id, preview=study.preview, prices=preview_prices(study),
+                **({"intraday": other} if other else {}))

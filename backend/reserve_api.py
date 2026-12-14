@@ -71,7 +71,11 @@ def reserve_days(study, cfg, dates, files, progress, cancel, sources):
             czech(grid,start,stop,cfg.services,cfg.calls,progress,cancel)
         else:
             for raw in files:
-                grid.upload(raw)
+                if isinstance(raw, tuple):
+                    payload, service, interval = raw
+                    grid.upload_prices(payload, service, zone, interval)
+                else:
+                    grid.upload(raw, cfg.services)
         sources.extend(f"{start.date()} to {stop.date()} (exclusive) · {s}" for s in grid.sources)
         for day in subset:
             if cancel.is_set():

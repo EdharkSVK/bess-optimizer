@@ -5,15 +5,15 @@ import { download, exportDaily, exportSchedule, exportRevenue } from '../lib/exp
 import { allDates, detailPeriods, detailSeries, filterLabel, filterResult, grains, grainLabels, intervalLabels, periodKey, revenueBuckets, revenueTitles, tradeCashflowSeries } from '../lib/resultViews';
 import TradeCashflowChart from './TradeCashflowChart';
 import type { PeriodGrain, RevenueBucket } from '../lib/resultViews';
-import { markets } from '../types';
+import { markets,marketColors } from '../types';
 import type { Market, OptimizationResult, Scenario } from '../types';
 
 const labels: Record<Market, string> = { daa: 'Day-ahead auction', ida: 'Intraday auction', idc: 'Intraday continuous (ID1)' };
-const colors: Record<Market, string> = { daa: '#155cb4', ida: '#147c77', idc: '#a16116' };
+const colors=marketColors;
 const revenueLabels: Record<Market, string> = { daa: 'DAA', ida: 'IDA', idc: 'ID' };
 const reserveLines = [
-  ['upFee','aFRR+ fees','#16896a'], ['downFee','aFRR− fees','#cb8520'],
-  ['fcrFee','FCR fees','#8756ba'], ['activationEUR','Activation','#c55555']
+  ['upFee','aFRR+ fees',marketColors.up], ['downFee','aFRR− fees',marketColors.down],
+  ['fcrFee','FCR fees',marketColors.fcr], ['activationEUR','Activation',marketColors.activation]
 ] as const;
 const panel = 'bg-white/5 border border-white/10 rounded-xl p-5';
 const selectClass = 'min-w-0 rounded-md border border-white/15 bg-slate-950 px-2.5 py-2 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500';

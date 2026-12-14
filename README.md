@@ -24,6 +24,12 @@ Open [FlexOptima](http://localhost:8082) and choose **New study → Standalone B
 
 The optional reader mounts the existing `energymarketstuff_market-data` volume read-only. Set `DESK_VOLUME` if the name differs. Only the local reader can access the Market Desk database. For Czech reserve requests only, the linked service can read ENTSOE_API_TOKEN from the Compose environment. The existing Market Desk worker is responsible for refreshing prices. Run `docker compose up -d worker` from the Market Desk folder to resume updates. Refresh the preview to use a newer snapshot. A running study stays pinned to its validated prices. If the reader is offline, use **Upload CSV**. For a host without the volume use the standalone command below. This integration is for a trusted local machine. It does not implement team access controls or authorize client redistribution.
 
+### Set up a study · V1.4
+
+Use **Markets → Battery → Investment → Calculate**. Preview the included datasets together, check coverage and select a battery or sizing method. Investment inputs are optional for manual sizing and required for Auto size. Once the inputs are valid you can run from any step. The progress bar estimates time remaining as the calculation advances.
+
+The browser remembers unfinished settings and the last calculation's assumptions. Restoring a draft requires reattaching CSV files. Use **Save copy** for a completed study with its prices and results. **Study library → Duplicate** creates an independent copy. The results overview shows the selected battery, the period cash flows and, where available, CAPEX and net contribution.
+
 ### Co-optimise day-ahead and reserves
 
 For Czech public data, include the existing Market Desk environment file at launch. Only the ENTSO-E token is passed from that file to the optimiser for reserve requests. Keep it outside source control. CSV mode works offline without a token.
@@ -32,15 +38,21 @@ For Czech public data, include the existing Market Desk environment file at laun
 docker compose --env-file ../config/.env -f compose.yaml -f compose.market.yaml up -d --build --wait
 ```
 
-In standalone **Market prices → Ancillary services**, select aFRR+, aFRR− or FCR with day-ahead prices. Choose Czech public data or attach reserve CSV files. Use **Preview reserve prices** to inspect coverage, then run the comparison. **Markets → Strategies** shows matched uplift and reserve utilisation for every size. Use **Battery settings** to adjust the 50% target, charge limits and optional overnight carry. Each duration gets its own joint dispatch. **Markets → Revenue by market** shows fees, signed activation, day-ahead settlement and wear by size. Investment and stress tests use the same combined results. **Investment → Parametric CAPEX** shows illustrative project IRR and simple payback for whole-year samples with at least 99% day coverage and 99% of eligible blocks per selected service, repeating average annual operating contribution less fixed costs over the project life without terminal value.
+In **Markets → Ancillary services**, include the desired aFRR+, aFRR− and FCR datasets from Market Desk or upload a separate `datetime,price` CSV in each row. Uploading includes that service and removing the file excludes it. Leave all three out for energy only. Reserve prices use €/MW/h. Choose **Preview prices & coverage** to review them alongside day-ahead prices. Reserves require standalone day-ahead data, at least 1 MW and up to 366 days. The combined reserve CSV remains available under **CSV format and combined files**.
+
+**Markets → Strategies** shows matched uplift and reserve utilisation for every size. Use **Battery settings** to adjust the 50% target, charge limits and optional overnight carry. Each duration gets its own joint dispatch. **Markets → Revenue by market** shows fees, signed activation, day-ahead settlement and wear by size. Investment and stress tests use the same combined results. **Investment → Parametric CAPEX** shows illustrative project IRR and simple payback for whole-year samples with at least 99% day coverage and 99% of eligible blocks per selected service, repeating average annual operating contribution less fixed costs over the project life without terminal value.
 
 For a separate matched comparison, open a completed standalone day-ahead study, select **Markets → Reserves**, choose a size, dates and products and click **Run reserve backtest**. See [reserve inputs, assumptions and accounting](docs/reserves.md). Save a copy to retain the latest successful run. Full study Excel includes reserve results on sheets 24 to 26.
 
-### Auto size · V1.3
+### Auto size · V1.5
 
-Choose **Battery settings → Auto size**. Set a grid limit, MW step, durations, upfront budget and costs. The search tests multiples of the step plus the exact grid limit. Reserve studies require steps of at least 1 MW. Up to 24 power levels and 24 durations are supported within 9,500 affordable battery-days.
+Choose **Battery → Auto size**. Set the grid limit, MW step and durations, then enter the upfront budget and costs under **Investment**. The search tests multiples of the step plus the exact grid limit. Reserve studies require steps of at least 1 MW. Up to 24 power levels and 24 durations are supported within 9,500 affordable battery-days.
 
-**Sizing → Sizing grid** ranks the affordable combinations by period net contribution after realisation, availability, wear, fixed costs and capital recovery. Ties favour lower CAPEX and then lower power and capacity. If all results are non-positive, compare against keeping the capital uninvested. Partial windows are exploratory. Each cell has its own optimisation. Detailed dispatch, duration comparisons and stress tests cover the highest-ranked power. The grid retains the original full-study assumptions in saved studies and Excel. Rerun after changing costs to rank all power levels again.
+**Sizing → Sizing grid** ranks the affordable combinations by period net contribution after realisation, availability, wear, fixed costs and capital recovery. Ties favour lower CAPEX and then lower power and capacity. If all results are non-positive, compare against keeping the capital uninvested. Partial windows are exploratory. Each tested cell has its own optimisation.
+
+Review the five highest-ranked designs, pin up to five tested sizes for comparison and inspect their dispatch. The budget frontier shows when additional capital improves net contribution over keeping the capital uninvested. Changes to parametric costs reprice completed dispatch across the full study. Recalculate to test previously skipped sizes that now fit the budget.
+
+Duration comparisons and stress tests stay at the original winning power. Older saved searches retain dispatch at that power only. Recalculate to store dispatch for all tested designs. Excel preserves the original grid on sheet 27, the current ranking on sheet 28 and the frontier on sheet 29 when available.
 
 **Markets → Price patterns** shows time-weighted percentiles and weekday/hour averages. See the [Czech validation results](docs/validation-v1.3.md) for the coverage and overnight checks.
 

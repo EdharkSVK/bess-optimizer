@@ -247,17 +247,17 @@ function Results({good:allGood,study,url,analysis,run,alternative}: StudyProps &
         {source.files.map(f=><p className="sub break-all" key={f.market}>{f.filename} · SHA-256 {f.sha256}</p>)}
       </section>
       <p className="sub">Solver cache · {run.result?.cachedDays==null?'Not recorded for this run':run.result.cachedDays+' scenario-days reused in this run'}</p>
-              <h2>Full study · validated prices</h2><MarketPreview study={study} compact={false}/>
+              <h2>Full study · validated prices</h2><MarketPreview study={study} compact={false} info={joint}/>
             </div>
           </Popover>
           <ExportPanel {...{view,good,pair,base,joint,search,prices:study.prices,coverage:source,url,analysis,tests,active,grain,date:selectedPeriod,metric}}/>
         </div>
       </div>}
     </div>
-    {pages[section].length>0&&<div className="flex gap-2 flex-wrap">{pages[section].map(p=>
+    {pages[section].length>0&&<div className="sub-pages flex gap-2 flex-wrap">{pages[section].map(p=>
       <button key={p} className="size-chip" aria-pressed={p===tabs[section]} onClick={()=>open(section,p)}>{p}</button>)}</div>}
-    {search&&changed&&view!=='Summary'&&<div className="notice">Costs have changed. The sizing grid keeps the original costs. Use Edit inputs to rerun the search.</div>}
-    {view==='Sizing grid'&&search&&<SearchGrid search={search} power={b.maxPowerMW} inspect={i=>{setMonth('');setPair(i);setIncremental(false);open('Dispatch','Schedule');}}/>}
+    {search&&changed&&view!=='Summary'&&view!=='Sizing grid'&&<div className="notice">Showing the original {fmt(b.maxPowerMW)} MW group. <button className="text-action" onClick={()=>open('Sizing','Sizing grid')}>Compare all tested powers at current costs</button></div>}
+    {view==='Sizing grid'&&search&&<SearchGrid search={search} power={b.maxPowerMW} url={url} costs={analysis.costs} change={analysis.change} data={analysis.financial?.ranking}/>}
     {view==='Price patterns'&&<MarketPatterns prices={study.prices} dates={quality.dates} joint={joint}/>}
     {hasStrategies&&joint&&view==='Strategies'&&<Strategies info={joint} good={good} size={size} carry={!!op?.carry}/>}
     {joint&&view==='Investment'&&analysis.financial?.reserveCoverage?.adequate===false&&
@@ -280,6 +280,7 @@ function Results({good:allGood,study,url,analysis,run,alternative}: StudyProps &
       {base?<><h2>Value of extra storage</h2>
         <div className="metrics">{metrics.map(([label,value],i)=><div key={i}><span>{label}</span><strong>{value}</strong></div>)}</div></>:
         <Overview {...{good,size,search,changed}} data={analysis.financial} costs={analysis.costs} filtered={!!month}
+          services={joint?.config.services??[]} invest={()=>open('Investment','Costs & returns')}
           partial={!!run.result?.cancelled||allGood.length!==run.result?.requested} pick={setPair} grid={()=>open('Sizing','Sizing grid')}/>}
       {hasStrategies&&<button className="text-action" onClick={()=>open('Markets','Strategies')}>Compare day-ahead and reserve strategies <ArrowRight size={15}/></button>}
       <div className="next-analysis">

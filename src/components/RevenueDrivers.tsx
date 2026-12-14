@@ -1,3 +1,4 @@
+import {marketColors} from '../types';
 import { ArrowRight } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Cell, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { legs, statistics } from '../lib/insights';
@@ -7,6 +8,7 @@ import { euro, compact, dateLabel, percent, chartTick, tip } from '../lib/format
 const labels = {sales:'Sales', purchases:'Purchases', negativeBuys:'Buys below €0', negativeSales:'Sales below €0', upFee:'aFRR+ fees', downFee:'aFRR− fees', fcrFee:'FCR fees', activationEUR:'Activation', wearCost:'Wear allowance'};
 
 function Waterfall({ rows }: { rows: Driver[] }) {
+  const colors:Partial<Record<typeof legs[number],string>>={upFee:marketColors.up,downFee:marketColors.down,fcrFee:marketColors.fcr,activationEUR:marketColors.activation};
   const visible=legs.filter(key=>!['upFee','downFee','fcrFee','activationEUR'].includes(key)||rows.some(d=>d[key]!==0));
   const amounts = visible.map(key => rows.reduce((a,d) => a+d[key],0));
   const subtotal = (n:number) => amounts.slice(0,n).reduce((a,v)=>a+v,0);
@@ -29,7 +31,7 @@ function Waterfall({ rows }: { rows: Driver[] }) {
         <ReferenceLine x={0} stroke="#96aabc"/>
         <Tooltip cursor={{fill:'#edf4fa'}} contentStyle={tip} formatter={(_,__,item) => [euro(item.payload.value),'Contribution']}/>
         <Bar dataKey="range" isAnimationActive={false} maxBarSize={24}>
-          {data.map((d,i) => <Cell key={d.label} fill={i===visible.length?'#002c5f':d.value<0?'#ab532f':'#168edd'}/>)}
+          {data.map((d,i) => <Cell key={d.label} fill={i===visible.length?'#002c5f':colors[visible[i]]??(d.value<0?'#ab532f':'#168edd')}/>)}
         </Bar>
       </BarChart>
     </ResponsiveContainer>

@@ -230,6 +230,12 @@ def workbook(run_id, context, result, costs=None):
         if "search" in result:
             search = result["search"]
             records("27_Auto_sizing", search["grid"])
+            ranking = analysis["ranking"]
+            records("28_Current_sizing", ranking["cells"])
+            records("29_Budget_frontier", [ranking["cells"][i] for i in ranking["frontier"]])
+            append(readme, "Current sizing", "Full dates. 28 uses " + ("current costs" if ranking["current"] else "original search costs") +
+                   ". 29 lists improvements above zero among tested sizes within budget, when available.")
+            append(inputs, "Affordable sizes requiring a new solve", ranking["untested"])
             append(inputs, "Original auto sizing · full study", json.dumps({k:v for k,v in search.items() if k != "grid"}))
             append(readme, "Auto sizing", "27_Auto_sizing uses original costs and full dates. Detailed sheets cover the best tested power.")
             append(readme, "Search result", "Positive net" if search["positive"] else "No positive net. Compare with no build.")

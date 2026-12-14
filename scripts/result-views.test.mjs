@@ -498,3 +498,34 @@ test('weekday patterns weight native prices by time and skip unavailable blocks'
   assert.equal(fcr.profile[4][4],0);
   assert.equal(fcr.p90,9);
 });
+
+test('cash bridge reconciles signed calls, wear, availability and capital recovery',async()=>{
+  const {cashBridge}=await studyModule('cashBridge','../types',typeUrl);
+  const study={totalRevenue:100,wearCost:20,wearAdjustedMargin:80,
+    daily:[{upFee:12,downFee:20,fcrFee:8,activationEUR:-5}]};
+  const fin={operating:60,fixed:4,capitalCharge:80,net:-24};
+  const series=cashBridge(study,fin,['up','down','fcr']);
+  assert.equal(series[0].value,65);
+  assert.deepEqual(series.map(x=>x.value),[65,12,20,8,-5,-20,-20,-4,-80,-24]);
+  assert.equal(series.at(-1).to,fin.net);
+  assert.equal(series.at(-2).to,fin.net);
+  assert.equal(cashBridge(study,undefined,[]).at(-1).to,80);
+});
+
+test('draft settings keep empty numeric inputs and can be forgotten',async()=>{
+  const {saveSetup,readSetup,draftKey}=await studyModule('setup','../types',typeUrl);
+  const store=new Map();
+  const prior=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  try{
+    Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+      setItem:(k,v)=>store.set(k,v),getItem:k=>store.get(k),removeItem:k=>store.delete(k)}});
+    const draft={linked:false,search:{budget:NaN},required:['daa','up']};
+    assert.equal(saveSetup(draftKey,draft),true);
+    assert.deepEqual(readSetup(draftKey),draft);
+    saveSetup(draftKey);
+    assert.equal(readSetup(draftKey),undefined);
+  }finally{
+    if(prior)Object.defineProperty(globalThis,'localStorage',prior);
+    else delete globalThis.localStorage;
+  }
+});

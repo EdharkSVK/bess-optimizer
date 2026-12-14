@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
-from .desk import DeskUnavailable, desk_study, preview_prices
+from .desk import DeskUnavailable, desk_study, study_preview
 from .sizing import register_sizing
 from .domain import Battery, InputError, make_study
 from .engine import CalculationError, optimize, solver_info
@@ -135,7 +135,7 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
         with lock:
             cleanup()
             studies[study.id] = {"study": study, "touched": time.monotonic()}
-        return {"studyId": study.id, "preview": study.preview, "prices": preview_prices(study)}
+        return study_preview(study)
 
     def execute(run_id, study, battery):
         with lock:

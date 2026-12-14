@@ -46,7 +46,62 @@ class Grid:
             raise ValueError(f"Overlapping intervals for {name}. Supply each observation once.")
         col[i:j] = [value]*(j-i)
 
-    def upload(self, raw):
+    def upload_prices(self, raw, service, zone, interval=None):
+        """One market per price file. Never extend a price to the next observation."""
+        if service not in SERVICES:
+            raise ValueError("Choose a reserve market for this file.")
+        stream = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8-sig", newline="")
+        reader = csv.DictReader(stream)
+        fields = reader.fieldnames or []
+        if service+"_eur_mw_h" in fields and "price" not in fields:
+            self.upload(raw, [service])
+            return
+        allowed = {"datetime", "price", "minutes", "procured_mw"}
+        if service != "fcr":
+            allowed.update(("fraction", "activation_price", "activated_mw"))
+        if not {"datetime", "price"} <= set(fields) <= allowed or len(set(fields)) != len(fields):
+            raise ValueError(f"{service} prices require datetime,price. Use the combined template for named reserve columns.")
+        aliases = {"price":"eur_mw_h", "procured_mw":"mw", "activated_mw":"activated",
+                   "fraction":"fraction", "activation_price":"eur_mwh"}
+        def stamp(row):
+            raw_date = (row["datetime"] or "").strip()
+            if len(raw_date)<16 or None in row:
+                raise ValueError("Check date, time and column count.")
+            dt = datetime.fromisoformat(raw_date.replace("Z","+00:00"))
+            return dt.replace(tzinfo=zone) if dt.tzinfo is None else dt.astimezone(zone)
+
+        # Scan the native grid before applying a single price. Missing deliveries
+        # must not silently extend the previous price across the gap.
+        try:
+            if not interval and "minutes" not in fields:
+                choices = [240, 120, 60, 30, 15]
+                for row in reader:
+                    local = stamp(row)
+                    choices = [n for n in choices if (local.hour*60 + local.minute) % n == 0]
+                    if not choices:
+                        raise ValueError("Use quarter-hour delivery starts or specify minutes.")
+                interval = choices[0]
+                stream.seek(0)
+                reader = csv.DictReader(stream)
+            for row in reader:
+                start = minute(stamp(row).isoformat())
+                length = int(row["minutes"]) if "minutes" in fields else interval
+                if not 1 <= length <= 1440:
+                    raise ValueError("Enter 1–1440 minutes.")
+                if not (row["price"] or "").strip():
+                    raise ValueError("Missing price.")
+                for key, suffix in aliases.items():
+                    if row.get(key):
+                        value = float(row[key])
+                        if key.endswith("_mw") and value < 0:
+                            raise ValueError("Use positive MW magnitudes.")
+                        self.put(service+"_"+suffix, start, length, value)
+        except (TypeError, ValueError, OverflowError, csv.Error) as exc:
+            raise ValueError(f"{service} CSV line {reader.line_num}. {exc}") from None
+        cadence = "per row" if "minutes" in fields else f"{interval} min"
+        self.sources.append(f"{service} CSV {cadence} SHA256 "+sha256(raw).hexdigest())
+
+    def upload(self, raw, services=SERVICES):
         reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
         fields = reader.fieldnames or []
         if (len(set(fields)) != len(fields) or not {"datetime", "minutes"} <= set(fields)
@@ -58,7 +113,7 @@ class Grid:
                 if not 1 <= length <= 1440 or None in row:
                     raise ValueError("Check column count and interval length (1–1440 minutes).")
                 for key in FIELDS:
-                    if row.get(key):
+                    if key.split("_", 1)[0] in services and row.get(key):
                         field = key.replace("_activated_mw","_activated").replace("_procured_mw","_mw")
                         value = float(row[key])
                         if key.endswith("_mw") and value < 0:

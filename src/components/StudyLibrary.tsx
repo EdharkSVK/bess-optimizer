@@ -1,5 +1,5 @@
 import { useImperativeHandle, type Ref, useEffect, useRef, useState } from 'react';
-import { FolderOpen, Pencil, Trash2, X } from 'lucide-react';
+import { Copy, FolderOpen, Pencil, Trash2, X } from 'lucide-react';
 import { request } from '../lib/api';
 import type { Costs, BessParameters, SizingState, StudyPreview } from '../types';
 
@@ -14,7 +14,7 @@ export default function StudyLibrary({runId, name, onOpen, onSave, disabled, cos
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [items,setItems] = useState<Item[]>([]);
-  const [action,mode] = useState<'list'|'save'|'rename'|'remove'>('list');
+  const [action,mode] = useState<'list'|'save'|'rename'|'remove'|'duplicate'>('list');
   const [target,select] = useState<Item>();
   const [alternative,setAlternative]=useState<Costs>();
   const [title,edit] = useState('');
@@ -22,7 +22,7 @@ export default function StudyLibrary({runId, name, onOpen, onSave, disabled, cos
   const [error,warn] = useState('');
   useEffect(()=>{
     // Restore native dialog focus after the form changes.
-    if(action==='save'||action==='rename') ref.current?.querySelector('input')?.select();
+    if(action!=='list'&&action!=='remove') ref.current?.querySelector('input')?.select();
   },[action]);
   async function handle(task:()=>Promise<void>){
     working(true);warn('');
@@ -33,6 +33,10 @@ export default function StudyLibrary({runId, name, onOpen, onSave, disabled, cos
     mode('list');setItems(await request<Item[]>('/api/library'));
   }
   async function submit(){
+    if(action==='duplicate'){
+      await request('/api/library/'+target?.id+'/duplicate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:title.trim()})});
+      await list();return;
+    }
     const save = action==='save';
     const url = save ? '/api/sizing/'+runId+'/save' : '/api/library/'+target?.id;
     const method = save?'POST':action==='remove'?'DELETE':'PATCH';
@@ -44,7 +48,7 @@ export default function StudyLibrary({runId, name, onOpen, onSave, disabled, cos
   return <>
     <button disabled={disabled} onClick={()=>{ref.current?.showModal();void handle(list);}}><FolderOpen size={16}/>Study library</button>
     <dialog ref={ref} className="library-dialog flex-study">
-      <div className="row-line"><h2>{{list:'Saved studies',save:'Save a local copy',rename:'Rename study',remove:'Delete saved study?'}[action]}</h2>
+      <div className="row-line"><h2>{{list:'Saved studies',duplicate:'Duplicate study',save:'Save a local copy',rename:'Rename study',remove:'Delete saved study?'}[action]}</h2>
         <button aria-label="Close library" onClick={()=>ref.current?.close()}><X size={20}/></button></div>
       {action==="save"&&alternative&&<p>Alternative · €{alternative.energy}/kWh · {alternative.realisation}% realisation. Saves the full study and leaves active assumptions unchanged.</p>}
       <p className="sub my-3">Stored on this Docker host with the validated prices, battery settings, costs, dispatch, stress tests and the latest completed reserve backtest. Anyone with access to this app can view saved studies.</p>
@@ -60,6 +64,7 @@ export default function StudyLibrary({runId, name, onOpen, onSave, disabled, cos
             <strong>{item.name}</strong><span>{item.source} · {item.markets.join(' + ').toUpperCase()} · {item.start} – {item.end}</span>
             <span>{item.days} days · {item.power} MW · {item.sizes}/{item.requested} sizes · saved {new Date(item.saved).toLocaleString('en-GB')}</span>
           </button>
+          <button aria-label={'Duplicate '+item.name} title="Duplicate study" onClick={()=>{select(item);edit(item.name.slice(0,90)+' · Copy');mode('duplicate');}}><Copy size={16}/></button>
           <button aria-label={'Rename '+item.name} onClick={()=>{select(item);edit(item.name);mode('rename');}}><Pencil size={16}/></button>
           <button aria-label={'Delete '+item.name} onClick={()=>{select(item);mode('remove');}}><Trash2 size={16}/></button>
         </div>)}
@@ -68,7 +73,7 @@ export default function StudyLibrary({runId, name, onOpen, onSave, disabled, cos
           <label>Study name<input className="w-full mt-2" value={title} required maxLength={100} onChange={e=>edit(e.target.value)}/></label>}
         <div className="flex justify-end gap-3 mt-5">
           <button type="button" className="outline-action" onClick={()=>action==='save'?ref.current?.close():mode('list')}>Cancel</button>
-          <button className="primary-action" disabled={action!=='remove'&&!title.trim()}>{action==='remove'?'Delete permanently':action==='save'?'Save copy':'Rename'}</button>
+          <button className="primary-action" disabled={action!=='remove'&&!title.trim()}>{action==='remove'?'Delete permanently':action==='save'?'Save copy':action==='duplicate'?'Duplicate':'Rename'}</button>
         </div>
       </form>}
     </dialog>

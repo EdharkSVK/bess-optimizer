@@ -2,9 +2,11 @@
 
 ## Include reserves in sizing
 
-Under **Market prices → Ancillary services**, select one or more services. Supply day-ahead prices without intraday files. All sizes use the same effective reserve data, spanning up to 366 calendar days. Capacity only is the default. Enable aFRR activation to include calls. After validating day-ahead prices, choose **Preview reserve prices**. The chart shows commitment averages and complete blocks for each service. Choose a day to inspect individual commitments. With aFRR activation enabled, call data is required for a complete block. Running after preview reuses those effective inputs. Changing the source, service selection, delivery window or files invalidates the preview. The run requires at least one complete block per service. Other missing blocks leave the service unavailable while day-ahead trading continues.
+In **Markets → Ancillary services**, choose **Market Desk** and include individual services, or **Upload CSV** and attach files in the aFRR+, aFRR− and FCR rows. Uploading a file includes that service. Remove it to exclude the service. Leaving all three out runs the energy model alone. To include reserves, supply day-ahead prices without intraday files, use at least 1 MW and select up to 366 calendar days. All sizes use the same effective reserve data.
 
-Each size maximises combined settlement after physical wear. Day-ahead buy and sell averages exclude activation. Markets → Revenue by market shows the breakdown, Dispatch includes awards, and workbook sheets 07 and 12 carry the interval and daily components. Fee cuts change one selected product at a time. Energy price tests leave reserve fees unchanged. Both tests retain call fractions and re-optimise awards and trades. Saved studies retain effective reserve inputs for identical settings. Select Replace inputs to refresh them. Changing the reserve settings requires fresh data.
+Capacity only is the default. Enable aFRR activation to include calls. Choose **Preview prices & coverage** to inspect energy prices and commitment averages on the same chart. Expand a service's coverage to see incomplete blocks. With aFRR activation enabled, call data is required for a complete block. Running after preview reuses those effective inputs. Changing the source, service selection, delivery window or files invalidates the preview. The run requires at least one complete block per service. Other missing blocks leave the service unavailable while day-ahead trading continues.
+
+Each size maximises combined settlement after physical wear. Day-ahead buy and sell averages exclude activation. Markets → Revenue by market shows the breakdown, Dispatch includes awards, and workbook sheets 07 and 12 carry the interval and daily components. Fee cuts change one selected product at a time. Energy price tests leave reserve fees unchanged. Both tests retain call fractions and re-optimise awards and trades. Saved studies retain effective reserve inputs. You can exclude saved services and recalculate with the remaining ones. Choose **Replace files** or **Refresh reserve inputs** to load new data.
 
 ## Matched strategies and coverage
 
@@ -33,7 +35,23 @@ The live option uses a Prague calendar and the CZ bidding zone. For uploaded day
 
 ## CSV alternative
 
-Select **Upload CSV** and a commitment length of 15, 30, 60, 120 or 240 minutes, aligned to local midnight. Choose one or more UTF-8 comma-delimited files, up to 64 MiB combined. Every file needs datetime with an explicit UTC offset or Z and minutes, the interval length from 1 to 1440. Combine different cadences across files. The example below covers the first two quarters of one award. To enable the full four hours, complete the activation file through 03:59 or select capacity only.
+Select **Upload CSV** and choose a commitment length of 15, 30, 60, 120 or 240 minutes aligned to local midnight. Use UTF-8 comma-delimited files up to 64 MiB combined.
+
+### One file per service
+
+Download the example in each row or supply interval starts and capacity prices in €/MW/h. Timestamps can use the study timezone, an explicit offset or Z.
+
+    datetime,price
+    2025-01-01T00:00:00+01:00,12.5
+    2025-01-01T04:00:00+01:00,10
+
+**Auto** picks the longest interval among 240, 120, 60, 30 and 15 minutes aligned with every local start. Choose the price interval explicitly for sparse files to keep missing deliveries empty. A `minutes` column overrides that choice per row and accepts 1–1440 minutes. The price interval and commitment length are independent.
+
+Optionally add `procured_mw`. For aFRR activation, supply `fraction` or both `activated_mw` and `procured_mw`, plus `activation_price` in €/MWh whenever the call is nonzero.
+
+### Combined files
+
+Under **CSV format and combined files**, upload one or more files together. This replaces individual uploads. The app selects services from the named price columns. Deselect any unwanted service. Every file needs datetime with an explicit UTC offset or Z and minutes, the interval length from 1 to 1440. Combine different cadences across files. The example below covers the first two quarters of one award. To enable the full four hours, complete the activation file through 03:59 or select capacity only.
 
     datetime,minutes,up_eur_mw_h,down_eur_mw_h,fcr_eur_mw_h
     2025-12-05T00:00:00+01:00,240,12.5,6,8

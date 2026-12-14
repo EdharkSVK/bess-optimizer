@@ -99,6 +99,11 @@ def screen(scenarios, costs, *, adequate=True):
     good = [s for s in scenarios if not s.get('error')]
     years = fsum(1/(366 if isleap(int(d['date'][:4])) else 365) for d in good[0]['daily'])
     periods = annual_periods(good[0]["daily"]) if adequate else 0
+    return price_scenarios(good, costs, years, periods)
+
+
+def price_scenarios(good, costs, years, periods):
+    """Price a group of ordered durations on a shared calendar basis."""
     if costs.mode == 'off':
         costs = Costs(mode="off")
     recovery = recovery_factor(costs)
@@ -214,6 +219,43 @@ def quote_screen(scenarios, costs, *, adequate=True):
     return output
 
 
+def reprice_search(search, terms, days, joint):
+    """Rank the full study without inferring results for untested cells."""
+    from math import isclose
+    current = (terms.mode == "parametric" and None not in
+               (terms.energy, terms.power, terms.connection, terms.fixed, terms.life, terms.discount))
+    costs = terms if current else Costs.model_validate(search["costs"])
+    coverage = coverage_check(joint, days)
+    years = fsum(1/(366 if isleap(int(d["date"][:4])) else 365) for d in days)
+    periods = annual_periods(days) if not coverage or coverage["adequate"] else 0
+    cells = []
+    for index, cell in enumerate(search["grid"]):
+        battery = dict(capacityMWh=cell["mwh"], maxPowerMW=cell["mw"])
+        capex = installed_cost(battery, costs)
+        within = capex <= search["budget"] or isclose(capex, search["budget"], rel_tol=1e-12)
+        tested = cell["revenue"] is not None
+        row = dict(cell, id=index, capex=capex, eligible=within, tested=tested,
+                   net=None, irrPercent=None, paybackYears=None)
+        if tested:
+            scenario = dict(index=index, battery=battery, totalRevenue=cell["revenue"],
+                            wearCost=cell["revenue"]-cell["margin"])
+            priced = price_scenarios([scenario], costs, years, periods)["rows"][0]
+            row.update({key:priced[key] for key in ("net", "irrPercent", "paybackYears")})
+        cells.append(row)
+    ranked = sorted((r for r in cells if r["eligible"] and r["tested"]),
+                    key=lambda r:(-r["net"], r["capex"], r["mw"], r["mwh"]))
+    # The least expensive way to reach each improvement, relative to no investment.
+    frontier = []
+    highest = 0.
+    for row in sorted(ranked, key=lambda r:r["capex"]):
+        if row["net"] > highest:
+            frontier.append(row["id"])
+            highest = row["net"]
+    return dict(cells=cells, top=[r["id"] for r in ranked[:5]], frontier=frontier,
+                untested=sum(r["eligible"] and not r["tested"] for r in cells),
+                current=current, annualYears=periods)
+
+
 def evaluate(result, costs, month="", zone="Study"):
     good = [s for s in period_cases(result["scenarios"], month) if not s.get("error")]
     check = coverage_check(result.get("joint"), good[0]["daily"]) if good else None
@@ -222,6 +264,9 @@ def evaluate(result, costs, month="", zone="Study"):
     cases = [period_cases(case["scenarios"], month) for case in result.get("tests", [])]
     out = dict(base=base, grid=sensitivity(good, costs, base), offers=quote_screen(good,costs,adequate=adequate),
                tests=[screen(case, costs, adequate=adequate) for case in cases])
+    if "search" in result:
+        full_days = next(s["daily"] for s in result["scenarios"] if not s.get("error"))
+        out["ranking"] = reprice_search(result["search"], costs, full_days, result.get("joint"))
     if check:
         out["reserveCoverage"] = check
     if good and good[0]["daily"] and "cycles" in good[0]["daily"][0]:

@@ -22,12 +22,14 @@ export interface Coverage {
   modelledDays: number; excludedDays: number; canRun: boolean;
   issues: ValidationIssue[]; issueCount: number; blockingFiles: Market[];
 }
-export interface StudyPreview { studyId: string; preview: Coverage; prices: Record<string, number[]> }
+export interface StudyPreview { intraday?:Partial<Record<Market,Record<string,number[]>>>; studyId: string; preview: Coverage; prices: Record<string, number[]> }
 export interface Trade {
   price: number; buyMW: number; sellMW: number;
   buyToCloseMW: number; sellToCloseMW: number; revenue: number;
 }
 export const serviceLabels = {up:'aFRR+',down:'aFRR−',fcr:'FCR'};
+export const marketLabels={daa:'Day-ahead auction',ida:'Intraday auction',idc:'Intraday continuous (ID1)',...serviceLabels};
+export const marketColors={daa:'#155cb4',ida:'#286b85',idc:'#92662b',up:'#09816d',down:'#b65b18',fcr:'#8052b5',activation:'#bb465e'};
 export interface ReserveOptions { source:'cz'|'csv'; services:Service[]; blockMinutes:number; calls:boolean }
 export interface Operation {minimum:number;maximum:number;target:number;carry:boolean}
 export type ReserveDay = {date:string} & Partial<Record<Service,(number|null)[]>>;
@@ -89,7 +91,10 @@ export interface Candidate {
   revenue:number|null; margin:number|null; cycles:number|null; net:number|null;
   irrPercent:number|null; paybackYears:number|null
 }
+export interface RankedCell extends Candidate {id:number; tested:boolean}
+export interface Ranking {cells:RankedCell[]; top:number[]; frontier:number[]; untested:number; current:boolean; annualYears:number}
 export interface SizeSearch extends SearchConfig {
+  allDispatch?:boolean;
   grid:Candidate[]; tested:number; index:number; positive:boolean; annualYears:number
 }
 export interface EconomicRow {
@@ -101,7 +106,7 @@ export interface EconomicRow {
 }
 export interface Economics {years:number; annualYears:number; recovery:number|null; rows:EconomicRow[]}
 export interface GridRow {price:number; cells:{rate:number;best:number|null;net:number[]}[]}
-export interface Assessment {reserveCoverage?:ReserveCoverage;value:Usage[];offers:Bid[];history:HistorySeries[];markets?:HistorySeries[];grid:GridRow[];base:Economics; tests:Economics[]}
+export interface Assessment {ranking?:Ranking;reserveCoverage?:ReserveCoverage;value:Usage[];offers:Bid[];history:HistorySeries[];markets?:HistorySeries[];grid:GridRow[];base:Economics; tests:Economics[]}
 export type ShockKind = 'floor'|'cap'|'compress'|'wear'|'efficiency'|'cycles'|'upFee'|'downFee'|'fcrFee';
 export interface Shock {kind:ShockKind; value:number}
 export interface StressCase {id:string; shock:Shock; scenarios:Scenario[]; cachedDays:number; finished:string}

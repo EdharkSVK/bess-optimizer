@@ -6,6 +6,7 @@ import math
 import time
 from datetime import datetime, timezone
 from threading import Event
+from typing import Literal
 
 from fastapi import HTTPException, Response, Form, File, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -18,7 +19,7 @@ from .economics import Costs
 from .auto_size import Search, candidates, search_sizes
 from .stress import register_tests
 from .value import enrich
-from .joint import CONTRIBUTIONS, optimize_joint, prepare, settings
+from .joint import CONTRIBUTIONS, optimize_joint, prepare, select_services, settings
 from .reserve_api import ReserveOptions, read_uploads
 from .reserve import Operation
 
@@ -32,7 +33,14 @@ class Sweep(BaseModel):
     durations: list[float] = Field(min_length=1, max_length=24)
 
 
+class PriceFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    service: Literal["up", "down", "fcr"]
+    minutes: Literal[15, 30, 60, 120, 240] | None = None
+
+
 class JointSweep(Sweep):
+    priceFiles: list[PriceFile] = Field(default_factory=list, max_length=3)
     options: ReserveOptions
     reuseRun: str | None = None
 
@@ -130,7 +138,14 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
             raise HTTPException(422, "Check reserve options, durations and battery settings.") from None
         if body.reuseRun and (files or preview):
             raise HTTPException(422, "Choose saved reserve inputs or new files.")
-        return submit(body, [] if body.reuseRun else read_uploads(body.options, files), preview)
+        uploads = [] if body.reuseRun else read_uploads(body.options, files)
+        if body.priceFiles:
+            services = [item.service for item in body.priceFiles]
+            if (len(uploads) != len(services) or sorted(services) != sorted(body.options.services)
+                    or len(set(services)) != len(services)):
+                raise HTTPException(422, "Attach exactly one price file for each included reserve.")
+            uploads = [(raw, item.service, item.minutes) for raw, item in zip(uploads, body.priceFiles)]
+        return submit(body, uploads, preview)
 
     def submit(body, uploads=None, preview=False):
         durations = sorted(body.durations)
@@ -178,12 +193,12 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
                         raise HTTPException(422, "Choose a completed reserve preview or sizing run.")
                     prior = parent["_context"]
                     frozen = prior.get("joint")
-                    if (not frozen or prior["study"].id != study.id
-                            or frozen["info"]["config"] != context["options"]):
+                    if not frozen or prior["study"].id != study.id:
                         raise HTTPException(422, "Saved reserve inputs do not match these settings.")
-                    if not all(frozen["info"]["coverage"].values()):
-                        raise HTTPException(422, "Each selected reserve needs at least one complete block.")
-                    context["joint"] = frozen
+                    try:
+                        context["joint"] = select_services(frozen, context["options"])
+                    except ValueError as exc:
+                        raise HTTPException(422, str(exc)) from None
 
             if preview:
                 def check(progress):
@@ -234,7 +249,7 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
 
     @app.get("/api/sizing/{run_id}/resume")
     def resume(run_id: str):
-        from .desk import preview_prices
+        from .desk import study_preview
         row = lookup(run_id, False)
         if row["kind"] != "sizing":
             raise HTTPException(404, "Sizing study required.")
@@ -242,7 +257,7 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
         study = ctx["study"]
         with lock:
             studies[study.id] = dict(study=study, touched=time.monotonic())
-        return dict(search=ctx.get("search"), options=ctx.get("options"), operation=ctx.get("operation"), study=dict(studyId=study.id, preview=study.preview, prices=preview_prices(study)),
+        return dict(search=ctx.get("search"), options=ctx.get("options"), operation=ctx.get("operation"), study=study_preview(study),
                     batteries=[b.model_dump() for b in ctx["batteries"]],
                     run={k:v for k,v in row.items() if k not in ("_context","touched")})
 
@@ -250,6 +265,24 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
     def cancel(run_id: str):
         lookup(run_id, False)["_context"]["cancel"].set()
         return {"requested": True}
+
+    @app.get("/api/sizing/{run_id}/candidate/{index}")
+    def candidate(run_id: str, index: int):
+        row = lookup(run_id)
+        ctx = row["_context"]
+        grid = row["result"].get("search", {}).get("grid", [])
+        if not 0 <= index < len(grid) or grid[index]["revenue"] is None:
+            raise HTTPException(404, "This size was not calculated.")
+        cell = grid[index]
+        data = ctx.get("alternatives", {}).get(index)
+        if data is None:
+            for i, b in enumerate(ctx["batteries"]):
+                if b.maxPowerMW == cell["mw"] and b.capacityMWh == cell["mwh"]:
+                    data = ctx["details"].get(i)
+                    break
+        if data is None:
+            raise HTTPException(404, "This older study only saved dispatch at the original winning power. Rerun to inspect other sizes.")
+        return Response(data, media_type="application/json", headers={"Content-Encoding": "gzip"})
 
     @app.get("/api/sizing/{run_id}/detail/{index}")
     def detail(run_id: str, index: int):

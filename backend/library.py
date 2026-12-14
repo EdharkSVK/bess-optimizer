@@ -14,7 +14,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from .desk import preview_prices
+from .desk import study_preview
 from .value import enrich
 from .economics import Costs
 from .domain import Battery, MarketDay, Study
@@ -44,6 +44,9 @@ def database():
             db.execute("""CREATE TABLE IF NOT EXISTS stress_dispatch (
                 study TEXT REFERENCES studies(id) ON DELETE CASCADE,
                 test TEXT, scenario INTEGER, payload BLOB NOT NULL, PRIMARY KEY (study, test, scenario))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS candidate_dispatch (
+                study TEXT REFERENCES studies(id) ON DELETE CASCADE,
+                cell INTEGER, payload BLOB NOT NULL, PRIMARY KEY (study, cell))""")
             yield db
     except (OSError, sqlite3.Error) as exc:
         raise HTTPException(503, "Local study storage unavailable. Check disk space and permissions.") from exc
@@ -88,6 +91,8 @@ def register_library(app, lock, studies, runs, cleanup, lookup):
                        datetime.now(timezone.utc).isoformat(), json.dumps(summary), packed))
             db.executemany("INSERT INTO dispatch VALUES (?,?,?)",
                            [(key, index, payload) for index, payload in ctx["details"].items()])
+            db.executemany("INSERT INTO candidate_dispatch VALUES (?,?,?)",
+                           ((key, i, data) for i, data in ctx.get("alternatives", {}).items()))
             db.executemany("INSERT INTO stress_dispatch VALUES (?,?,?,?)",
                            [(key, test, idx, data) for test, items in cases.items() for idx, data in items.items()])
         return {"id": key}
@@ -100,6 +105,7 @@ def register_library(app, lock, studies, runs, cleanup, lookup):
             if not row:
                 raise HTTPException(404, "Study no longer available.")
             details = dict(db.execute("SELECT scenario,payload FROM dispatch WHERE study=?", (key,)))
+            alternatives = dict(db.execute("SELECT cell,payload FROM candidate_dispatch WHERE study=?", (key,)))
             cases = {}
             for test, idx, data in db.execute("SELECT test,scenario,payload FROM stress_dispatch WHERE study=?", (key,)):
                 cases.setdefault(test, {})[idx] = data
@@ -116,7 +122,7 @@ def register_library(app, lock, studies, runs, cleanup, lookup):
         study = Study(source["id"], source["timezone"], days, source["preview"])
         batteries = [Battery(**battery) for battery in doc["batteries"]]
         costs = Costs(**doc.get("costs", {}))
-        context = dict(operation=doc["result"].get("operation"), joint=doc.get("joint"), study=study, details=details, costs=costs, testDetails=cases, batteries=batteries, cancel=Event(),
+        context = dict(operation=doc["result"].get("operation"), joint=doc.get("joint"), study=study, details=details, alternatives=alternatives, costs=costs, testDetails=cases, batteries=batteries, cancel=Event(),
                        originalRun=doc["originalRun"])
         run_id = str(uuid4())
         total = len(days) * len(batteries)
@@ -127,7 +133,19 @@ def register_library(app, lock, studies, runs, cleanup, lookup):
             studies[study.id] = dict(study=study, touched=time.monotonic())
             runs[run_id] = dict(**run, _context=context, touched=time.monotonic())
         return dict(name=row[0], costs=costs.model_dump(), run=run, batteries=doc["batteries"],
-                    study=dict(studyId=study.id, preview=study.preview, prices=preview_prices(study)))
+                    study=study_preview(study))
+
+    @app.post("/api/library/{key}/duplicate", status_code=201)
+    def duplicate(key: str, body: Name):
+        target = str(uuid4())
+        with database() as db:
+            if not db.execute("INSERT INTO studies SELECT ?,?,?,summary,snapshot FROM studies WHERE id=?",
+                              (target, body.name.strip(), datetime.now(timezone.utc).isoformat(), key)).rowcount:
+                raise HTTPException(404, "Study no longer available.")
+            for table, fields in (("dispatch","scenario,payload"), ("candidate_dispatch","cell,payload"),
+                                  ("stress_dispatch","test,scenario,payload")):
+                db.execute(f"INSERT INTO {table} SELECT ?,{fields} FROM {table} WHERE study=?", (target, key))
+        return {"id":target}
 
     @app.patch("/api/library/{key}")
     def rename(key: str, body: Name):
