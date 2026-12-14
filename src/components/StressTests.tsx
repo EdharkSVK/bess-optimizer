@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Play, X } from 'lucide-react';
-import type { Assessment, Market, OptimizationResult, Scenario, Shock, ShockKind, StressCase, StudyPreview } from '../types';
+import type { Assessment, Market, OptimizationResult, Scenario, Service, Shock, ShockKind, StressCase, StudyPreview } from '../types';
 import { request } from '../lib/api';
 import { chartTick, dateLabel, euro, percent, tip } from '../lib/format';
 import { exposure, hours, money, shockLabel, shocks } from '../lib/screen';
@@ -29,9 +29,10 @@ function Trace({url,scenario,variant,test,markets,stressDate,setStressDate}:Trac
   const day=Math.max(0,ranked.findIndex(d=>d.date===stressDate));
   const index=ranked[day].i;
   const [original,changed]=details?.map(d=>d.daily.find(v=>v.date===ranked[day].date))??[];
+  const rate=test.shock.kind.endsWith('Fee')?test.shock.kind.replace('Fee','Rate'):null;
   const lines=original&&changed&&original.schedule.map((r,i)=>{
     const alt=changed.schedule[i];
-    return {time:r.datetime.slice(11,16),price:r.trades[market]!.price,stress:alt.trades[market]!.price,
+    return {time:r.datetime.slice(11,16),price:rate?r.reserve?.[rate]:r.trades[market]!.price,stress:rate?alt.reserve?.[rate]:alt.trades[market]!.price,
       net:r.dischargeMW-r.chargeMW,stressNet:alt.dischargeMW-alt.chargeMW};
   });
   return <section className="size-panel">
@@ -47,7 +48,7 @@ function Trace({url,scenario,variant,test,markets,stressDate,setStressDate}:Trac
     <div className="keyline"><span><i style={{background:'#002c5f'}}/>Historical · {euro(scenario.daily[index].wearAdjustedMargin)}</span>
       <span><i style={{background:'#008cb6'}}/>Stress · {euro(variant.daily[index].wearAdjustedMargin)}</span></div>
     {error?<p role="alert">{error}</p>:!lines?<p role="status">Loading both schedules…</p>:
-      <div className="insight-grid mt-3">{([['Price · €/MWh','price','stress'],['Net grid power · MW','net','stressNet']] as const).map(([title,a,b])=>
+      <div className="insight-grid mt-3">{([[rate?'Capacity · €/MW/h':'Price · €/MWh','price','stress'],['Net grid power · MW','net','stressNet']] as const).map(([title,a,b])=>
         <div key={a} className="min-w-0"><h3>{title}</h3>
           <ResponsiveContainer width="100%" height={194}><LineChart data={lines} syncId="stress-day" margin={{right:20,top:10}}>
             <CartesianGrid vertical={false} stroke="#e1e9f1"/><XAxis dataKey="time" tick={chartTick} minTickGap={23}/>
@@ -59,8 +60,8 @@ function Trace({url,scenario,variant,test,markets,stressDate,setStressDate}:Trac
   </section>;
 }
 
-export default function StressTests({good,tests,url,study,financial,actions,illustrative,selected,active,focus,n,setN,increment,setIncrement,stressDate,setStressDate}:TraceDate & {
-  selected:number;active:string;focus:(v:string)=>void;n:number;setN:(v:number)=>void;increment:boolean;setIncrement:(v:boolean)=>void;
+export default function StressTests({services=[],good,tests,url,study,financial,actions,illustrative,selected,active,focus,n,setN,increment,setIncrement,stressDate,setStressDate}:TraceDate & {
+  services?:Service[];selected:number;active:string;focus:(v:string)=>void;n:number;setN:(v:number)=>void;increment:boolean;setIncrement:(v:boolean)=>void;
   good:Scenario[];tests:StressCase[];url:string;study:StudyPreview;financial?:Assessment;actions:StressActions;illustrative:boolean
 }){
   const [checked,check]=useState<ShockKind[]>(['floor','compress']);
@@ -75,9 +76,9 @@ export default function StressTests({good,tests,url,study,financial,actions,illu
     <div className="case-layout">
       <section className="size-panel inputs-panel">
         <h2>Independent tests</h2>
-        <p className="sub">Tests run on the full study for every size. Results below follow the selected period. Price changes apply separately to each market.</p>
+        <p className="sub">Tests run on the full study for every size. Results below follow the selected period. Each test re-optimises the schedule independently.</p>
         <form className="shock-list" onSubmit={e=>{e.preventDefault();focus('');actions.start(pending);}}>
-          {kinds.map(k=>{
+          {kinds.filter(k=>!k.endsWith('Fee')||services.some(v=>k===v+'Fee')).map(k=>{
             const [label,unit,,upper]=shocks[k];
             const done=tests.some(t=>t.shock.kind===k&&t.shock.value===values[k]);
             return <div key={k} className="shock-field">

@@ -45,6 +45,14 @@ class DailyCache:
         while self.used > self.limit:
             self.used -= len(self.data.popitem(last=False)[1])
 
+    def recall(self, key):
+        payload = self.data.get(key)
+        if payload is None:
+            return None
+        self.data.move_to_end(key)
+        self.hits += 1
+        return json.loads(zlib.decompress(payload))
+
     def stream(self, study, battery, path, info):
         parallel = len(study.days) >= 8 and self.workers > 1
         pending = deque()

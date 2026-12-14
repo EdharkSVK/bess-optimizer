@@ -19,7 +19,8 @@ export const money=(v:number|null|undefined)=>v==null?'—':new Intl.NumberForma
 export const shocks:Record<ShockKind,[string,string,number,number]>={
   floor:['Floor at zero','€/MWh',0,0],cap:['Price cap','€/MWh',150,1e7],
   compress:['Spread reduction','%',20,100],wear:['Wear','€/MWh',40,1e7],
-  efficiency:['Efficiency','%',80,100],cycles:['Cycle limit','/day',1,1e7]
+  efficiency:['Efficiency','%',80,100],cycles:['Cycle limit','/day',1,1e7],
+  upFee:['aFRR+ fee cut','%',20,100],downFee:['aFRR− fee cut','%',20,100],fcrFee:['FCR fee cut','%',20,100]
 };
 export const shockLabel=({kind,value}:Shock)=>kind==='floor'?'Floor at €0':shocks[kind][0]+' '+(shocks[kind][1].startsWith('€')?'€'+value+'/MWh':value+shocks[kind][1]);
 export function exposure(size:Scenario, base:Scenario|undefined, prices:Record<string,number[]>, n:number){

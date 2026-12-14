@@ -81,7 +81,7 @@ export default function EconomicsPanel({good,costs,change,data,stress,grid,alter
           <tr><th>Simple payback · years</th>{rows.map(r=><td key={r.index}>{r.paybackYears?.toFixed(2)??'—'}</td>)}</tr>
           </tbody>
         </table></div>
-        <p className="sub mt-2">IRR and payback require whole years with at least 99% day coverage. They repeat average annual operating contribution less fixed costs over the project life, with no terminal value. Payback beyond project life is blank.</p>
+        <p className="sub mt-2">IRR and payback require whole years with at least 99% day coverage and 99% block coverage per selected reserve. They repeat average annual operating contribution less fixed costs over the project life, with no terminal value. Payback beyond project life is blank.</p>
         <p className="sub mt-2">A required realisation above 100% exceeds the historical gross margin. A dash indicates missing inputs or an undefined comparison.</p>
       </section>
     </div>

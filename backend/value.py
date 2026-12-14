@@ -5,7 +5,7 @@ from math import sqrt, fsum
 def measures(day, battery):
     points = day["schedule"]
     power = battery["maxPowerMW"]
-    peak = max(p["socEndMWh"] for p in points) / battery["capacityMWh"]
+    peak = max(points[0].get("socStartMWh", 0), max(p["socEndMWh"] for p in points)) / battery["capacityMWh"]
     flows = [(t, t["price"]) for p in points for t in p["trades"].values()]
     result = dict(peak=min(1., max(0., peak)),
                   chargeHours=sum(p["chargeMW"] >= power*(1-1e-6) for p in points)/4,
@@ -25,7 +25,7 @@ def enrich(s, detail):
         row.update(measures(day, s["battery"]))
 
 
-def utilization(scenarios):
+def utilization(scenarios, operation=None):
     rows = []
     previous = None
     for s in scenarios:
@@ -33,7 +33,8 @@ def utilization(scenarios):
             continue
         b, days = s["battery"], s["daily"]
         e, mw = b["capacityMWh"], b["maxPowerMW"]
-        ac = e*sqrt(b["roundtripEfficiency"])
+        window = (operation["maximum"]-operation["minimum"])/100 if operation else 1
+        ac = e*window*sqrt(b["roundtripEfficiency"])
         margin = fsum(d["wearAdjustedMargin"] for d in days)
         throughput = e*fsum(d["cycles"] for d in days)
         prior = rows[-1] if rows else None

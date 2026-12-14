@@ -1,6 +1,7 @@
 """Day-ahead and reserve sizing on one frozen set of effective inputs."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
+import json
 from math import fsum
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -24,23 +25,40 @@ def settings(study, battery, options):
     return cfg
 
 
-def prepare(study, cfg, files, progress, cancel):
+def price_summary(days, cfg):
+    """Report only fully available commitments. Never impute a missing price as zero."""
+    step = cfg.blockMinutes // 15
+    output = []
+    for day, data in days.items():
+        row = dict(date=day)
+        for key in cfg.services:
+            rates = []
+            for i in range(0, 96, step):
+                block = data[key][i:i+step]
+                rates.append(fsum(v[0] for v in block)/step if block[0] is not None else None)
+            row[key] = rates
+        output.append(row)
+    return output
+
+
+def prepare(study, cfg, files, progress, cancel, *, preview=False):
     days, sources = {}, []
     coverage = dict.fromkeys(cfg.services, 0)
     dates = sorted(study.days)
     for day, _, data, counts in reserve_days(study, cfg, dates, files, progress, cancel, sources):
         days[day] = data
+        progress(dict(currentDate=day, completed=len(days) if preview else 0))
         for key, count in counts.items():
             coverage[key] += count
     if cancel.is_set():
         return None
     missing = [k for k, count in coverage.items() if not count]
-    if missing:
+    if missing and not preview:
         labels = {"up": "aFRR+", "down": "aFRR−", "fcr": "FCR"}
         raise ValueError("No complete reserve blocks for " + ", ".join(labels[k] for k in missing)
                          + ". Check dates, prices and activation data or choose capacity only.")
     return dict(days=days, info=dict(config=cfg.model_dump(exclude={"index", "start", "end"}),
-                                     coverage=coverage, blocks=len(dates)*1440//cfg.blockMinutes, sources=sources))
+                                     coverage=coverage, prices=price_summary(days, cfg), blocks=len(dates)*1440//cfg.blockMinutes, sources=sources))
 
 
 def delivery(row, battery):
@@ -56,32 +74,118 @@ def delivery(row, battery):
                 wearAdjustedMargin=row["marginEUR"], reserve=row)
 
 
-def optimize_joint(study, battery, frozen, progress):
+def replay_without_calls(study, battery, daily, operation, step, progress):
+    """Replay committed awards, never provisional awards from the lookahead day."""
+    # Do this after committing tomorrow for every day. Missing dates split
+    # the replay into independent segments with a fresh terminal condition.
+    start = 0
+    while start < len(daily):
+        end = start+1
+        while end < len(daily) and (datetime.fromisoformat(daily[end]["date"]) -
+                                    datetime.fromisoformat(daily[end-1]["date"])).days == 1:
+            end += 1
+        segment = daily[start:end]
+        start = end
+        if not any(d["comparison"]["callEffectEUR"] is None for d in segment):
+            continue
+        opening = None
+        for i, day in enumerate(segment):
+            progress(dict(currentDate=day["date"], completedDays=len(daily)-1))
+            window = segment[i:i+2]
+            fixed = {k: [r["reserve"][k+"MW"] for item in window for r in item["schedule"]]
+                     for k in reserve.SERVICES}
+            empty = {k: [None]*len(v) for k, v in fixed.items()}
+            plan = reserve.solve(battery, study.days[day["date"]]["daa"], empty, step, "held", fixed,
+                                 operation=operation, start=opening,
+                                 following=study.days[window[1]["date"]]["daa"] if len(window)>1 else None)
+            if plan is None:
+                # A continuous counterfactual needs every commitment to be feasible.
+                for item in segment:
+                    item["comparison"].update(callEffectEUR=None, opportunityEUR=None)
+                    for point in item["schedule"]:
+                        point["reserve"]["noCallMW"] = None
+                break
+            opening = plan["soc"][reserve.N]
+            for t, point in enumerate(day["schedule"]):
+                point["reserve"]["noCallMW"] = plan["schedule"][t]
+            fees = day["upFee"] + day["downFee"] + day["fcrFee"]
+            metrics = day["comparison"]
+            metrics.update(opportunityEUR=metrics["baseEUR"]-plan["value"],
+                           callEffectEUR=day["wearAdjustedMargin"]-fees-plan["value"])
+
+
+def optimize_joint(study, battery, frozen, progress, operation, *, compare=True, cache=None):
+    """A plain DA run uses this same solver and boundaries with all awards disabled."""
+    digest = sha256(Path(reserve.__file__).read_bytes()).hexdigest()
     daily = []
     zone = ZoneInfo(study.timezone)
-    cfg = frozen["info"]["config"]
-    for i, (day, products) in enumerate(study.days.items()):
+    cfg = frozen["info"]["config"] if frozen else {"services": [], "blockMinutes": 240}
+    services = cfg["services"]
+    variants = compare and "fcr" in services and len(services) > 1
+    empty = {k: [None]*96 for k in reserve.SERVICES}
+    states = {}
+    dates = sorted(study.days)
+    for i, day in enumerate(dates):
         progress(dict(currentDate=day, completedDays=i))
-        market = products["daa"]
+        market = study.days[day]["daa"]
         midnight = datetime.fromisoformat(day).replace(tzinfo=zone)
-        totals, rows = reserve.backtest_day(battery, market, frozen["days"][day], cfg["blockMinutes"],
-                                            midnight, comparison=False)
+        data = frozen["days"][day] if frozen else empty
+        following = None
+        if operation.carry and i+1 < len(dates) and dates[i+1] == (midnight+timedelta(days=1)).date().isoformat():
+            following = study.days[dates[i+1]]["daa"]
+            future = frozen["days"][dates[i+1]] if frozen else empty
+            data = {k: data[k]+future[k] for k in reserve.SERVICES}
+        saved = None
+        if cache:
+            # Cache only fully reconciled solves, including each strategy's opening inventory.
+            inputs = [digest, scipy.__version__, battery.model_dump(), cfg, operation.model_dump(),
+                      midnight.isoformat(), market.product_minutes, market.prices, data, states, compare,
+                      [following.product_minutes, following.prices] if following else None]
+            key = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).digest()
+            saved = cache.recall(key)
+        if saved is not None:
+            totals, rows, states = saved
+        else:
+            totals, rows = reserve.backtest_day(
+                battery, market, data, cfg["blockMinutes"], midnight, operation=operation,
+                comparison=bool(frozen and compare), states=states, following=following, alternatives=variants)
+            if cache:
+                cache.remember(key, (totals, rows, states))
+        if not following:
+            states.clear()
+        points = [delivery(r, battery) for r in rows]
+        extras = {}
+        if frozen:
+            extras = {k: totals[k] for k in CONTRIBUTIONS}
+            if compare:
+                metrics = {k: totals[k] for k in ("baseEUR","opportunityEUR","callEffectEUR",
+                           "upliftEUR","upMWh","downMWh","afrrEUR","fcrEUR") if k in totals}
+                for key in services:
+                    metrics[key+"Hours"] = sum(r[key+"Rate"] is not None for r in rows)/4
+                    metrics[key+"MWh"] = totals.get(key+"MWh",0.)
+                    metrics[key+"MWhReserved"] = fsum(r[key+"MW"] for r in rows)/4
+                extras["comparison"] = metrics
+        else:
+            for point in points:
+                del point["reserve"]
         daily.append(dict(date=day, marketRevenue=dict(daa=totals["dayAheadEUR"], ida=None, idc=None),
-                          **{k: totals[k] for k in CONTRIBUTIONS},
-                          totalRevenue=totals["marginEUR"]+totals["wearEUR"], wearCost=totals["wearEUR"],
+                          **extras, totalRevenue=totals["marginEUR"]+totals["wearEUR"], wearCost=totals["wearEUR"],
                           wearAdjustedMargin=totals["marginEUR"], cycles=totals["cycles"],
                           internalDischargedMWh=totals["cycles"]*battery.capacityMWh,
                           averageCyclesPerDay=totals["cycles"], dayAheadProductMinutes=market.product_minutes,
-                          schedule=[delivery(r, battery) for r in rows], stages={}))
-        progress(dict(currentDate=day, completedDays=i+1))
+                          schedule=points, stages={}))
+    if operation.carry and frozen and compare:
+        replay_without_calls(study, battery, daily, operation, cfg["blockMinutes"]//15, progress)
+    progress(dict(currentDate=dates[-1], completedDays=len(dates)))
     summary = {k: fsum(d[k] for d in daily) for k in
                ("totalRevenue", "wearCost", "wearAdjustedMargin", "cycles", "internalDischargedMWh")}
-    digest = sha256(Path(reserve.__file__).read_bytes()).hexdigest()
-    metadata = dict(source="reserve.py", sha256=digest, wrapperVersion="joint-1",
+    metadata = dict(source="reserve.py", sha256=digest, wrapperVersion="joint-2",
                     solver=dict(name="SciPy HiGHS", version=scipy.__version__, sourceSha256=digest),
-                    battery=battery.model_dump(), timezone=study.timezone, reserveOptions=cfg,
+                    battery=battery.model_dump(), timezone=study.timezone, reserveOptions=cfg, operation=operation.model_dump(),
                     assumptions=["Day-ahead and reserves co-optimised with perfect foresight.",
-                                 "50% stored energy at both daily boundaries. Whole MW reserve bids.",
+                                 f"Charge limits {operation.minimum:g}–{operation.maximum:g}%, target {operation.target:g}%.",
+                                 ("48-hour rolling lookahead. Reset at gaps." if operation.carry
+                                  else "Daily start and end at target charge."),
                                  "30 min aFRR and 20 min FCR headroom. Missing blocks disable that service.",
                                  "Gross includes day-ahead settlement, capacity fees and signed activation.",
                                  "Wear applies once to internal discharge after activation."],

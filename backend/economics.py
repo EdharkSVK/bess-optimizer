@@ -35,6 +35,11 @@ def recovery_factor(costs):
     return rate / -expm1(-costs.life * log1p(rate)) if rate else 1 / costs.life
 
 
+def installed_cost(battery, costs):
+    return (battery["capacityMWh"] * 1000 * costs.energy
+            + battery["maxPowerMW"] * 1000 * costs.power + costs.connection)
+
+
 def project_returns(capex, cash, life):
     """Level year-end cash flows, no terminal value. Solve the annuity in log space."""
     if not capex or cash is None or cash <= 0 or not life:
@@ -51,14 +56,49 @@ def project_returns(capex, cash, life):
     return 100 * expm1(mid), payback if payback <= life else None
 
 
-def screen(scenarios, costs):
+def coverage_check(joint, days):
+    """Match the selected period, including legacy snapshots lacking per-day prices."""
+    if not joint:
+        return None
+    dates = {d["date"] for d in days}
+    blocks = len(dates) * (1440 // joint["config"]["blockMinutes"])
+    if "prices" in joint:
+        counts = {key: sum(v is not None for row in joint["prices"] if row["date"] in dates
+                           for v in row[key]) for key in joint["config"]["services"]}
+    elif joint["blocks"] == blocks:
+        counts = joint["coverage"]
+    else:
+        counts = {k: None for k in joint["config"]["services"]}
+    return dict(blocks=blocks, coverage=counts,
+                adequate=bool(blocks and counts and all(v is not None and v >= .99*blocks for v in counts.values())))
+
+
+def annual_periods(days):
+    """Count complete anniversary years only. Do not extrapolate partial periods."""
+    dates = sorted({date.fromisoformat(d["date"]) for d in days})
+    first, last = dates[0], dates[-1]
+    count = last.year - first.year + int((last.month, last.day) >= (first.month, first.day))
+    if not count:
+        return 0
+    def anniversary(n):
+        year = first.year + n
+        if (first.month, first.day) == (2, 29) and not isleap(year):
+            return date(year, 3, 1)
+        return date(year, first.month, first.day)
+    if (anniversary(count) - last).days != 1:
+        return 0
+    for i in range(count):
+        start, end = anniversary(i), anniversary(i + 1)
+        if sum(start <= d < end for d in dates) < .99 * (end - start).days:
+            return 0
+    return count
+
+
+def screen(scenarios, costs, *, adequate=True):
     """Fixed costs pro rata by eligible calendar days. Gross realisation holds dispatch fixed."""
     good = [s for s in scenarios if not s.get('error')]
     years = fsum(1/(366 if isleap(int(d['date'][:4])) else 365) for d in good[0]['daily'])
-    dates = [d["date"] for d in good[0]["daily"]]
-    span = (date.fromisoformat(max(dates)) - date.fromisoformat(min(dates))).days + 1
-    periods = round(span / 365.25)
-    annual_sample = periods and 365 * periods <= span <= 366 * periods and len(dates) >= .99 * span
+    periods = annual_periods(good[0]["daily"]) if adequate else 0
     if costs.mode == 'off':
         costs = Costs(mode="off")
     recovery = recovery_factor(costs)
@@ -72,7 +112,7 @@ def screen(scenarios, costs):
         capex = annual = fixed = net = max_capex = max_unit = required = change = None
         operating = (capture * s['totalRevenue'] - s['wearCost']) * available
         if costs.mode=="parametric" and None not in (costs.energy, costs.power, costs.connection):
-            capex = energy * costs.energy + power * costs.power + costs.connection
+            capex = installed_cost(b, costs)
             if recovery is not None:
                 annual = capex * recovery
         if costs.fixed is not None:
@@ -92,12 +132,12 @@ def screen(scenarios, costs):
             extra = (operating-rows[-1]['operating']) / (years*recovery*(energy-rows[-1]['kWh']))
         limit = ((operating-rows[-1]["operating"])/(years*recovery) if rows and recovery
                  else max_capex)
-        cash = operating / periods - costs.fixed if annual_sample and fixed is not None else None
+        cash = operating / periods - costs.fixed if periods and fixed is not None else None
         irr, payback = project_returns(capex, cash, costs.life)
         rows.append(dict(irrPercent=irr, paybackYears=payback, maxAdded=limit, index=s['index'], kWh=energy, operating=operating, capex=capex, annual=annual,
                          fixed=fixed, capitalCharge=annual*years if annual is not None else None, net=net,
                          maxCapex=max_capex, maxUnit=max_unit, required=required, change=change, extra=extra))
-    return dict(years=years, recovery=recovery, rows=rows)
+    return dict(years=years, annualYears=periods, recovery=recovery, rows=rows)
 
 
 def sensitivity(scenarios, costs, summary):
@@ -139,7 +179,7 @@ def period_cases(scenarios, month):
     return rows
 
 
-def quote_screen(scenarios, costs):
+def quote_screen(scenarios, costs, *, adequate=True):
     if costs.mode!="quotes":
         return []
     by_key = match(costs.offers,scenarios)
@@ -153,11 +193,11 @@ def quote_screen(scenarios, costs):
             terms = costs.model_copy(update=dict(mode="parametric",power=0,energy=0,connection=q.price,
                 fixed=costs.fixed if q.opex is None else q.opex, life=q.life or costs.life,
                 availability=costs.availability if q.availability is None else q.availability))
-            summary = screen([s],terms)
+            summary = screen([s],terms,adequate=adequate)
             r = summary["rows"][0]
             cycles=fsum(d["cycles"] for d in s["daily"])
             burn=cycles*q.mwh*terms.availability/100
-            implied = burn/summary["years"]*terms.life if terms.life and summary["years"]>=.99 else None
+            implied = burn/summary["annualYears"]*terms.life if terms.life and summary["annualYears"] else None
             line = dict(**q.model_dump(), index=s["index"], effectiveOpex=terms.fixed, effectiveLife=terms.life,
                         effectiveAvailability=terms.availability, net=r["net"], maxCapex=r["maxCapex"],
                         allIn=q.price/q.mwh/1000,throughput=burn, impliedLifetime=implied,
@@ -176,13 +216,28 @@ def quote_screen(scenarios, costs):
 
 def evaluate(result, costs, month="", zone="Study"):
     good = [s for s in period_cases(result["scenarios"], month) if not s.get("error")]
-    base = screen(good, costs)
+    check = coverage_check(result.get("joint"), good[0]["daily"]) if good else None
+    adequate = not check or check["adequate"]
+    base = screen(good, costs, adequate=adequate)
     cases = [period_cases(case["scenarios"], month) for case in result.get("tests", [])]
-    out = dict(base=base, grid=sensitivity(good, costs, base), offers=quote_screen(good,costs),
-               tests=[screen(case, costs) for case in cases])
+    out = dict(base=base, grid=sensitivity(good, costs, base), offers=quote_screen(good,costs,adequate=adequate),
+               tests=[screen(case, costs, adequate=adequate) for case in cases])
+    if check:
+        out["reserveCoverage"] = check
     if good and good[0]["daily"] and "cycles" in good[0]["daily"][0]:
-        out["value"] = utilization(good)
-        out["history"] = priced([aggregate(zone,s["battery"],s["daily"]) for s in good],costs)
+        out["value"] = utilization(good, result.get("operation"))
+        history = [aggregate(zone,s["battery"],s["daily"]) for s in good]
+        if check:
+            # Annual history may have different coverage from the full study.
+            for year in history[0]["years"]:
+                key = str(year["year"])
+                days = [d for d in good[0]["daily"] if d["date"].startswith(key)]
+                valid = coverage_check(result["joint"], days)["adequate"]
+                for item in history:
+                    for row in item["years"]:
+                        if row["year"] == year["year"]:
+                            row["reserveAdequate"] = valid
+        out["history"] = priced(history,costs)
     if "benchmark" in result:
         out["markets"] = priced(result["benchmark"]["series"],costs)
     return out

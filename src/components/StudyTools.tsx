@@ -4,6 +4,7 @@ import {Line,LineChart,CartesianGrid,ReferenceLine,ResponsiveContainer,Tooltip,X
 import Papa from 'papaparse';
 import {download,scheduleRows} from '../lib/exports';
 import {request} from '../lib/api';
+import {marketPatterns} from '../lib/patterns';
 import {drivers} from '../lib/insights';
 import {chartTick,dateLabel,euro,tip} from '../lib/format';
 import {hours,shockLabel} from '../lib/screen';
@@ -87,11 +88,12 @@ export function Heatmap({days,metric,setMetric,timezone}:{days:DayResult[];metri
 }
 
 interface Options {
+  search?:import('../types').SizeSearch; prices:Record<string,number[]>;
   joint?:import('../types').JointInfo;
   view:string;good:Scenario[];pair:number;base?:Scenario;coverage:Coverage;url:string;analysis:ReturnType<typeof useAnalysis>;
   tests:StressCase[];active:string;grain:PeriodGrain;date:string;metric:ProfileMetric;
 }
-export function ExportPanel({view,joint,good,pair,base,coverage,url,analysis,tests,active,grain,date,metric}:Options){
+export function ExportPanel({view,joint,search,prices,good,pair,base,coverage,url,analysis,tests,active,grain,date,metric}:Options){
   const [loading,set]=useState(false);
   const [error,warn]=useState('');
   const size=good[pair],days=size.daily;
@@ -128,6 +130,13 @@ export function ExportPanel({view,joint,good,pair,base,coverage,url,analysis,tes
     }catch(e){warn((e as Error).message);}finally{set(false);}
   }
   function current(){
+    if(view==='Sizing grid'&&search)return download('FlexOptima-auto-sizing.csv',Papa.unparse(search.grid.map(c=>({
+      zone,limitMW:search.limitMW,budget:search.budget,...c})),{escapeFormulae:true}));
+    if(view==='Price patterns')return csv('prices',marketPatterns(prices,days.map(d=>d.date),joint).flatMap(({profile,...stats})=>
+      profile.flatMap((row,i)=>row.map((mean,hour)=>({...stats,weekday:i+1,hour,mean})))));
+    if(view==='Strategies'||view==='Revenue by market')return csv('strategies',good.flatMap(s=>s.daily.map(d=>({
+      ...dimensions(s),date:d.date,combinedEUR:d.wearAdjustedMargin,upFee:d.upFee,downFee:d.downFee,
+      fcrFee:d.fcrFee,activationEUR:d.activationEUR,...d.comparison}))));
     if(view==='Typical profile')return intervals(true);
     if(view==='Schedule')return intervals();
     if(view==='Stress tests')return csv('stress',[undefined,...tests].map((t,i)=>{
@@ -167,10 +176,10 @@ export function ExportPanel({view,joint,good,pair,base,coverage,url,analysis,tes
   }
   const invalid=loading||analysis.actions.running;
   return <Popover primary title="Export results" trigger={<><Download size={15}/>Export</>}>
-    {market?<p className="sub">Independent Market Desk window · all requested markets and sizes</p>:<p className="sub">{zone} · {days[0].date} – {days.at(-1)!.date} · {days.length} eligible days · {['Detailed totals','Duration curve','Annual history','Investment'].includes(view)?'All sizes':label}</p>}
+    {view==='Sizing grid'?<p className="sub">Full study · original costs and power levels</p>:market?<p className="sub">Independent Market Desk window · all requested markets and sizes</p>:<p className="sub">{zone} · {days[0].date} – {days.at(-1)!.date} · {days.length} eligible days · {['Detailed totals','Duration curve','Annual history','Investment'].includes(view)?'All sizes':label}</p>}
     <div className="download-list">
       <button disabled={invalid||(!analysis.valid&&['Stress tests','Investment'].includes(view))||(['Duration curve','Investment','Annual history','Market history','Stress tests'].includes(view)&&!analysis.financial||market&&!analysis.financial?.markets?.length)||(view==='Concentration'&&!concentration(drivers(size,base)))} onClick={current}>{market||view==='Annual history'?'All annual observations · all sizes':('Current view · '+view)} CSV {view==='Schedule'&&'· '+chosen[0].date+' – '+chosen.at(-1)!.date}</button>
-      {!market&&<><button disabled={invalid} onClick={()=>csv('daily',daily())}>Selected period · Daily {base?'incremental':'total'} cash flows · {label} CSV</button>
+      {!market&&view!=='Sizing grid'&&<><button disabled={invalid} onClick={()=>csv('daily',daily())}>Selected period · Daily {base?'incremental':'total'} cash flows · {label} CSV</button>
       {view!=='Schedule'&&<button disabled={invalid} onClick={()=>intervals()}>Underlying intervals · {label}{stress?' + '+shockLabel(stress.shock):''} CSV</button>}</>}
       <button disabled={invalid||!analysis.valid||analysis.exporting} onClick={analysis.download}>{analysis.exporting?'Preparing workbook…':'Full study · All dates, sizes and tests · Excel'}</button>
     </div>

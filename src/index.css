@@ -308,3 +308,9 @@ button.day-row:hover,.library-item:hover {background:#eff7ff}
 .reserve-study details summary {cursor:pointer;font-weight:500}
 .reserve-study [role=alert] {color:#92400e}
 .reserve-study input[type=file] {max-width:100%}
+
+.overview-metrics>div:nth-child(-n+4) {border-bottom:1px solid var(--rule)}
+.overview-metrics>div:nth-child(4n) {border-right:none}
+.price-profile {width:100%;font-size:12px;border-spacing:2px;border-collapse:separate;text-align:center;font-variant-numeric:tabular-nums}
+.price-profile :is(td,th) {padding:8px 5px;min-width:36px;border-radius:3px}
+.price-profile th {font-weight:550;color:#435e79}

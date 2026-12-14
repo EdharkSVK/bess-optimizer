@@ -47,7 +47,7 @@ export function DurationValue({data,good,inspect,invest,chosen,pick}:{chosen:num
         {good.map((s,i)=><option key={i} value={i}>{hours(s)}</option>)}</select></div>
       <button className="text-action" onClick={()=>inspect(chosen)}>Inspect dispatch →</button></div>
     <div className="metrics">{[['Margin after wear',money(item.margin)],['Gain vs '+(chosen?hours(good[chosen-1]):'no battery'),money(item.addedMargin)],
-      ['Per extra MWh',money(item.marginal)],['AC delivery from full',number(item.gridMWh)+' MWh · '+number(item.gridHours)+' h']].map(([label,v])=>
+      ['Per extra MWh',money(item.marginal)],['AC delivery within limits',number(item.gridMWh)+' MWh · '+number(item.gridHours)+' h']].map(([label,v])=>
         <div key={label}><span>{label}</span><strong>{v}</strong></div>)}</div>
     <div className="insight-grid">{render('margin','Total margin after wear · €')}{render('marginal','Marginal value · €/added MWh',true)}</div>
     <p className="sub">Select a point to inspect a size. Each step uses the previous successful size, starting from zero. Values are totals for {item.days} eligible days.</p>
@@ -58,7 +58,7 @@ export function DurationValue({data,good,inspect,invest,chosen,pick}:{chosen:num
       <div className="overflow-auto"><table className="case-table"><thead><tr>{usageFields.map(([k,label])=><th key={k}>{label}</th>)}</tr></thead>
         <tbody>{rows.map((r,i)=><tr className={chosen===i?'emphasis':''} key={i}>{usageFields.map(([key],j)=>j?<td key={key}>{number(r[key])}</td>:
           <th key={key}><button className="text-action" onClick={()=>pick(i)}>{number(r.hours)} h</button></th>)}</tr>)}</tbody></table></div>
-      <p className="sub mt-3">Internal usable energy ÷ grid power gives the model duration. Deliverable AC energy assumes symmetric losses and a full starting charge. Equivalent AC hours exclude auxiliary loads and time discretisation. Verify nominal DC, usable energy and end-of-life guarantees separately.</p>
+      <p className="sub mt-3">Internal usable energy ÷ grid power gives the model duration. Deliverable AC energy assumes symmetric losses between the selected maximum and minimum charge. Equivalent AC hours exclude auxiliary loads and time discretisation. Verify nominal DC, usable energy and end-of-life guarantees separately.</p>
     </section>
   </div>;
 }

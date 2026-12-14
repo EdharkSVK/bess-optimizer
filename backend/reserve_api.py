@@ -98,6 +98,8 @@ def calculate(study,battery,cfg,dates,files,progress,cancel):
     for day, midnight, data, counts in reserve_days(study,cfg,dates,files,progress,cancel,sources):
         progress(dict(currentDate=day, completed=len(daily)))
         totals,schedule = backtest_day(battery,study.days[day]["daa"],data,cfg.blockMinutes,midnight)
+        if totals["noCallEUR"] is None:
+            raise ValueError(f"{day} has no feasible fixed-award counterfactual. Try a capacity-only comparison.")
         daily.append(dict(date=day,**totals,**{k+"Blocks":v for k,v in counts.items()}))
         rows.extend(schedule)
     if cancel.is_set():

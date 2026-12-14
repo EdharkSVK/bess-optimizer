@@ -29,8 +29,11 @@ export interface Trade {
 }
 export const serviceLabels = {up:'aFRR+',down:'aFRR−',fcr:'FCR'};
 export interface ReserveOptions { source:'cz'|'csv'; services:Service[]; blockMinutes:number; calls:boolean }
-export interface JointInfo { config:ReserveOptions; coverage:Partial<Record<Service,number>>; blocks:number; sources:string[] }
-export interface Settlement {upFee?:number; downFee?:number; fcrFee?:number; activationEUR?:number}
+export interface Operation {minimum:number;maximum:number;target:number;carry:boolean}
+export type ReserveDay = {date:string} & Partial<Record<Service,(number|null)[]>>;
+export interface ReserveCoverage {blocks:number;coverage:Partial<Record<Service,number|null>>;adequate:boolean}
+export interface JointInfo { prices?:ReserveDay[]; config:ReserveOptions; coverage:Partial<Record<Service,number>>; blocks:number; sources:string[] }
+export interface Settlement {comparison?:Record<string,number|null>;upFee?:number; downFee?:number; fcrFee?:number; activationEUR?:number}
 export interface SchedulePoint {
   reserve?:Record<string,number|string|null>;
   datetime: string; chargeMW: number; dischargeMW: number;
@@ -70,14 +73,24 @@ export interface Scenario {
     Settlement & {sales: number; purchases: number; negativeBuys: number; negativeSales: number; buyEUR?:number; buyMWh?:number; sellEUR?:number; sellMWh?:number})[];
 }
 export interface SizingState extends Omit<RunState, 'result'> {
-  total: number; completed: number; scenario?: number;
-  result?: { joint?:JointInfo; reserve?:ReserveResult; benchmark?:Benchmark; tests?:StressCase[]; cachedDays?:number; scenarios: Scenario[]; cancelled: boolean; requested: number; finished: string };
+  kind?:string; total: number; completed: number; scenario?: number;
+  result?: { search?:SizeSearch; operation?:Operation; joint?:JointInfo; reserve?:ReserveResult; benchmark?:Benchmark; tests?:StressCase[]; cachedDays?:number; scenarios: Scenario[]; cancelled: boolean; requested: number; finished: string };
 }
 
 export interface Costs {
   mode?:'off'|'ceiling'|'parametric'|'quotes';offers?:Offer[];
   energy:number|null; power:number|null; connection:number|null; fixed:number|null;
   life:number|null; discount:number|null; availability:number|null; realisation:number|null; illustrative:boolean;
+}
+export interface SearchInputs {stepMW:number; budget:number; costs:Costs}
+export interface SearchConfig extends SearchInputs {limitMW:number; durations:number[]}
+export interface Candidate {
+  mw:number; mwh:number; hours:number; capex:number; eligible:boolean;
+  revenue:number|null; margin:number|null; cycles:number|null; net:number|null;
+  irrPercent:number|null; paybackYears:number|null
+}
+export interface SizeSearch extends SearchConfig {
+  grid:Candidate[]; tested:number; index:number; positive:boolean; annualYears:number
 }
 export interface EconomicRow {
   irrPercent:number|null; paybackYears:number|null;
@@ -86,10 +99,10 @@ export interface EconomicRow {
   fixed:number|null; net:number|null; maxCapex:number|null; maxUnit:number|null;
   required:number|null; change:number|null; extra:number|null;
 }
-export interface Economics {years:number; recovery:number|null; rows:EconomicRow[]}
+export interface Economics {years:number; annualYears:number; recovery:number|null; rows:EconomicRow[]}
 export interface GridRow {price:number; cells:{rate:number;best:number|null;net:number[]}[]}
-export interface Assessment {value:Usage[];offers:Bid[];history:HistorySeries[];markets?:HistorySeries[];grid:GridRow[];base:Economics; tests:Economics[]}
-export type ShockKind = 'floor'|'cap'|'compress'|'wear'|'efficiency'|'cycles';
+export interface Assessment {reserveCoverage?:ReserveCoverage;value:Usage[];offers:Bid[];history:HistorySeries[];markets?:HistorySeries[];grid:GridRow[];base:Economics; tests:Economics[]}
+export type ShockKind = 'floor'|'cap'|'compress'|'wear'|'efficiency'|'cycles'|'upFee'|'downFee'|'fcrFee';
 export interface Shock {kind:ShockKind; value:number}
 export interface StressCase {id:string; shock:Shock; scenarios:Scenario[]; cachedDays:number; finished:string}
 

@@ -13,9 +13,12 @@ from .domain import Battery
 from .economics import Costs, evaluate
 
 
+FEE_SHOCKS = {"upFee": "up", "downFee": "down", "fcrFee": "fcr"}
+
+
 class Shock(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    kind: Literal['floor', 'cap', 'compress', 'wear', 'efficiency', 'cycles']
+    kind: Literal['floor', 'cap', 'compress', 'wear', 'efficiency', 'cycles', 'upFee', 'downFee', 'fcrFee']
     value: float = Field(ge=0, le=1e7)
 
     @model_validator(mode="after")
@@ -24,11 +27,28 @@ class Shock(BaseModel):
             raise ValueError('The negative-price test floors prices at zero.')
         if self.kind == 'efficiency' and not 0 < self.value <= 100:
             raise ValueError('Efficiency must be above 0 and at most 100%.')
-        if self.kind == 'compress' and not 0 <= self.value <= 100:
-            raise ValueError('Spread reduction must be between 0 and 100%.')
+        if (self.kind == 'compress' or self.kind in FEE_SHOCKS) and not 0 <= self.value <= 100:
+            raise ValueError('Reduction must be between 0 and 100%.')
         return self
 
+    def reserve_inputs(self, frozen):
+        key = FEE_SHOCKS.get(self.kind)
+        if not key:
+            return frozen
+        if not frozen or key not in frozen["info"]["config"]["services"]:
+            raise ValueError("Select a service included in the original sizing run.")
+        def adjust(entry):
+            if entry is None:
+                return None
+            fee, fraction, price, mw = entry
+            return (fee*(1-self.value/100), fraction, price, mw)
+        days = {day: {**signals, key: [adjust(v) for v in signals[key]]}
+                for day, signals in frozen["days"].items()}
+        return dict(frozen, days=days)
+
     def inputs(self, study, batteries):
+        if self.kind in FEE_SHOCKS:
+            return study, batteries
         if self.kind in ('wear', 'cycles', 'efficiency'):
             key = dict(wear='wearCostPerMWh', cycles='maxCyclesPerDay',
                        efficiency='roundtripEfficiency')[self.kind]
@@ -49,7 +69,7 @@ class Shock(BaseModel):
 
 
 class Batch(BaseModel):
-    tests: list[Shock] = Field(min_length=1, max_length=6)
+    tests: list[Shock] = Field(min_length=1, max_length=9)
 
 
 def register_tests(app, lock, lookup, enqueue, compare):
@@ -89,7 +109,8 @@ def register_tests(app, lock, lookup, enqueue, compare):
                 if cancel.is_set():
                     break
                 study, changed = shock.inputs(ctx['study'], batteries)
-                case = dict(joint=ctx.get("joint"), cache=app.state.cache, cancel=cancel, details={}, physical=False)
+                case = dict(joint=shock.reserve_inputs(ctx.get("joint")), operation=ctx.get("operation"),
+                            cache=app.state.cache, cancel=cancel, details={}, physical=False)
                 def update(u):
                     with lock:
                         row['touched'] = time.monotonic()

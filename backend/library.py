@@ -116,7 +116,7 @@ def register_library(app, lock, studies, runs, cleanup, lookup):
         study = Study(source["id"], source["timezone"], days, source["preview"])
         batteries = [Battery(**battery) for battery in doc["batteries"]]
         costs = Costs(**doc.get("costs", {}))
-        context = dict(joint=doc.get("joint"), study=study, details=details, costs=costs, testDetails=cases, batteries=batteries, cancel=Event(),
+        context = dict(operation=doc["result"].get("operation"), joint=doc.get("joint"), study=study, details=details, costs=costs, testDetails=cases, batteries=batteries, cancel=Event(),
                        originalRun=doc["originalRun"])
         run_id = str(uuid4())
         total = len(days) * len(batteries)

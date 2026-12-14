@@ -1,14 +1,29 @@
-"""One-day, perfect-foresight DA and reserve co-optimisation, in grid MW and internal MWh."""
+"""Daily or rolling, perfect-foresight DA and reserve co-optimisation, in grid MW and internal MWh."""
 from datetime import timedelta
 import math
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import coo_matrix
+from pydantic import BaseModel, ConfigDict, model_validator
 from .reserve_data import SERVICES
 
 DT = .25
 N = 96
 ZERO = (0.,0.,None,None)
+
+
+class Operation(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    minimum: float = 0
+    maximum: float = 100
+    target: float = 50
+    carry: bool = False
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if not (0 <= self.minimum < self.maximum <= 100 and self.minimum <= self.target <= self.maximum):
+            raise ValueError("Choose charge limits within 0–100% and a target inside them.")
+        return self
 
 
 def inputs(grid, midnight, cfg):
@@ -27,9 +42,14 @@ def inputs(grid, midnight, cfg):
     return data,coverage
 
 
-def solve(b, market, data, step, mode="joint", fixed=None):
+def solve(b, market, data, step, mode="joint", fixed=None, *, operation=Operation(), start=None, following=None):
     """Fixed mode holds awards and removes cash and physical calls for the counterfactual."""
     power, energy = b.maxPowerMW,b.capacityMWh
+    lower = energy * operation.minimum / 100
+    upper = energy * operation.maximum / 100
+    target = energy * operation.target / 100
+    prices = market.prices + following.prices if following else market.prices
+    n = len(prices)
     eta = math.sqrt(b.roundtripEfficiency)
     lo,hi,objective,integer = [],[],[],[]
     ri,ci,values,lb,ub = [],[],[],[],[]
@@ -53,7 +73,7 @@ def solve(b, market, data, step, mode="joint", fixed=None):
     awards = {}
     for k in SERVICES:
         awards[k] = []
-        for i in range(0,N,step):
+        for i in range(0,n,step):
             block = data[k][i:i+step]
             cap = 0 if mode=="base" or block[0] is None else math.floor(power)
             if cap and block[0][3] is not None:
@@ -66,16 +86,17 @@ def solve(b, market, data, step, mode="joint", fixed=None):
                 low = cap = fixed[k][i]
             awards[k].extend([var(low,cap,fee,True)]*step)
 
-    soc = [var(0,energy) for i in range(N+1)]
-    for j in (soc[0],soc[-1]):
-        lo[j] = hi[j] = energy/2
+    soc = [var(lower,upper) for _ in range(n+1)]
+    lo[soc[0]] = hi[soc[0]] = target if start is None else start
+    lo[soc[-1]] = hi[soc[-1]] = target
     da,charge,discharge = [],[],[]
-    for i,price in enumerate(market.prices):
+    for i,price in enumerate(prices):
         q = var(-power,power,price*DT)
         c = var(0,power)
         d = var(0,power,-b.wearCostPerMWh*DT/eta)
         u,v,f = (awards[k][i] for k in SERVICES)
-        if i % (market.product_minutes//15):
+        product = market if i < N else following
+        if i % (product.product_minutes//15):
             rule([(q,1),(da[-1],-1)],0,0)
         da.append(q)
         charge.append(c)
@@ -87,11 +108,12 @@ def solve(b, market, data, step, mode="joint", fixed=None):
         rule([(soc[i+1],1),(soc[i],-1),(c,-DT*eta),(d,DT/eta)],0,0)
         # Deliverability screen at BOTH ends of each interval. FCR locks both directions.
         for s in soc[i:i+2]:
-            rule([(s,-1),(u,.5/eta),(f,1/(3*eta))],upper=0)
-            rule([(s,1),(v,.5*eta),(f,eta/3)],upper=energy)
+            rule([(s,-1),(u,.5/eta),(f,1/(3*eta))],upper=-lower)
+            rule([(s,1),(v,.5*eta),(f,eta/3)],upper=upper)
     if b.maxCyclesPerDay is not None:
-        rule([(c,DT*eta) for c in charge],upper=energy*b.maxCyclesPerDay)
-        rule([(d,DT/eta) for d in discharge],upper=energy*b.maxCyclesPerDay)
+        for offset in range(0,n,N):
+            rule([(c,DT*eta) for c in charge[offset:offset+N]],upper=energy*b.maxCyclesPerDay)
+            rule([(d,DT/eta) for d in discharge[offset:offset+N]],upper=energy*b.maxCyclesPerDay)
     # First solve the relaxation of charge/discharge exclusivity. If needed, enforce
     # every binary switch. An exclusive relaxed optimum is already globally optimal.
     for strict in (False,True):
@@ -103,6 +125,9 @@ def solve(b, market, data, step, mode="joint", fixed=None):
         matrix = coo_matrix((values,(ri,ci)),shape=(len(lb),len(lo))).tocsc()
         res = milp(objective,integrality=integer,bounds=Bounds(lo,hi),
                    constraints=LinearConstraint(matrix,lb,ub),options={"time_limit":45,"mip_rel_gap":1e-8})
+        if res.status == 2 and mode == "held":
+            # Actual calls may be essential to make the fixed awards feasible.
+            return None
         if not res.success:
             raise ValueError(f"Reserve {mode} solve did not reach optimality. Check delivery constraints or reduce block count.")
         x = res.x
@@ -112,17 +137,43 @@ def solve(b, market, data, step, mode="joint", fixed=None):
     if (not np.all(np.isfinite(x)) or max(np.max(ax-ub),np.max(lb-ax),np.max(x-hi),np.max(lo-x),
             max(np.minimum(x[charge],x[discharge])),max(abs(x-np.round(x))*integer)) > 2e-6):
         raise ValueError("Reserve solution failed feasibility checks.")
-    return dict(value=float(-res.fun),mw={k:[round(x[j]) for j in indexes] for k,indexes in awards.items()},
+    first = float(-res.fun)
+    if following:
+        first = math.fsum((prices[i]*x[da[i]] - x[discharge[i]]*b.wearCostPerMWh/eta)*DT
+                          for i in range(N))
+        first -= math.fsum(objective[awards[k][i]]*x[awards[k][i]]
+                           for k in SERVICES for i in range(0,N,step))
+    return dict(value=first,mw={k:[round(x[j]) for j in indexes] for k,indexes in awards.items()},
                 schedule=x[da].tolist(),soc=x[soc].tolist())
 
 
-def backtest_day(b, market, data, block_minutes, midnight, *, comparison=True):
+def backtest_day(b, market, data, block_minutes, midnight, *, comparison=True,
+                 operation=Operation(), following=None, states=None, alternatives=False):
+    """Commit only day one. Each strategy carries its own physical state."""
     step = block_minutes//15
-    base = solve(b,market,data,step,"base") if comparison else None
-    joint = solve(b,market,data,step)
+    if states is None:
+        states = {}
+
+    def run(name, signals, mode="joint", fixed=None):
+        plan = solve(b, market, signals, step, mode, fixed, operation=operation,
+                     start=states.get(name), following=following)
+        if plan is not None:
+            states[name] = plan["soc"][N]
+        return plan
+
+    base = run("base",data,"base") if comparison else None
+    joint = run("joint",data)
     mw = joint["mw"]
-    called = comparison and any(mw[k][i] and (data[k][i] or ZERO)[1] for i in range(N) for k in SERVICES)
-    held = solve(b,market,data,step,"held",mw) if called else joint
+    called = comparison and any(mw[k][i] and (data[k][i] or ZERO)[1]
+                                for i in range(N) for k in ("up","down"))
+    # For rolling schedules, comparing against a fixed no-call path requires
+    # a feasible multi-day replay. Keep the matched uplift even if unavailable.
+    held = run("held",data,"held",mw) if called and not operation.carry else None
+    variants = {}
+    if alternatives:
+        for label, keys in (("afrrEUR",("up","down")), ("fcrEUR",("fcr",))):
+            subset = {k: v if k in keys else [None]*len(v) for k,v in data.items()}
+            variants[label] = run(label,subset)["value"]
     rows = []
     eta = math.sqrt(b.roundtripEfficiency)
     for i,price in enumerate(market.prices):
@@ -131,7 +182,8 @@ def backtest_day(b, market, data, block_minutes, midnight, *, comparison=True):
                    scheduledMW=q,
                    socStart=joint["soc"][i],socEnd=joint["soc"][i+1],dayAheadEUR=price*q*DT)
         if comparison:
-            row.update(unrestrictedMW=base["schedule"][i], noCallMW=held["schedule"][i])
+            row.update(unrestrictedMW=base["schedule"][i],
+                       noCallMW=held["schedule"][i] if held else (None if called else q))
         actual = q
         fees = cash = 0.
         for k in SERVICES:
@@ -164,10 +216,15 @@ def backtest_day(b, market, data, block_minutes, midnight, *, comparison=True):
         raise ValueError("Joint margin failed reconciliation.")
     if not comparison:
         return totals, rows
-    counter = held["value"] if called else joint["value"]-totals["capacityEUR"]
-    if (joint["value"]+1e-4 < base["value"]
-            or counter > base["value"]+1e-4):
+    if not operation.carry and joint["value"]+1e-4 < base["value"]:
         raise ValueError("Reserve margin failed reconciliation.")
-    totals.update(baseEUR=base["value"],noCallEUR=counter,opportunityEUR=base["value"]-counter,
-                  callEffectEUR=joint["value"]-totals["capacityEUR"]-counter,upliftEUR=joint["value"]-base["value"])
+    totals.update(baseEUR=base["value"], upliftEUR=joint["value"]-base["value"], **variants)
+    counter = held["value"] if held else joint["value"]-totals["capacityEUR"]
+    if called and not held:
+        totals.update(noCallEUR=None, opportunityEUR=None, callEffectEUR=None)
+    else:
+        if not operation.carry and counter > base["value"]+1e-4:
+            raise ValueError("Reserve opportunity cost failed reconciliation.")
+        totals.update(noCallEUR=counter, opportunityEUR=base["value"]-counter,
+                      callEffectEUR=joint["value"]-totals["capacityEUR"]-counter)
     return totals,rows

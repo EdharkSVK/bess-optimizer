@@ -76,7 +76,7 @@ def priced(series, costs):
             prior = previous.get(key)
             years = r['days']/r['calendar']
             extra = None
-            if prior and recovery and years >= .99:
+            if prior and recovery and years >= .99 and r.get("reserveAdequate", True):
                 extra = (operating-prior[0])/(years*recovery*(item['mwh']-prior[1])*1000)
             previous[key] = operating,item['mwh']
             rows.append(dict(r,extra=extra,perMW=r["margin"]/item['mw'],perMWh=r['margin']/item['mwh']))

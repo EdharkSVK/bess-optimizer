@@ -470,3 +470,31 @@ test('joint fees and signed activation survive period grouping and exports', () 
   assert.equal(exportRows.dailyRows(result)[0].fcr_fee_eur,4);
   assert.equal(exportRows.scheduleRows(result)[0].upMW,1);
 });
+
+async function studyModule(name, dependency, url) {
+  const input = await readFile(new URL('../src/lib/'+name+'.ts',import.meta.url),'utf8');
+  const js = ts.transpileModule(input,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
+    .replace("'"+dependency+"'", JSON.stringify(url));
+  return import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+}
+
+test('auto sizing counts affordable cells including the exact grid limit',async()=>{
+  const {previewSearch}=await studyModule('autoSize','./screen','data:text/javascript;base64,'+Buffer.from(screeningJS).toString('base64'));
+  const config={stepMW:1,budget:376000,costs:{...screen.example,energy:100,power:50,connection:1000}};
+  assert.deepEqual(previewSearch(config,2.5,[1,2],true),{total:6,tested:4,error:''});
+  assert.equal(previewSearch({...config,stepMW:.5},2.5,[1,2],true).tested,0);
+  assert.equal(previewSearch({...config,budget:1},2.5,[1,2],false).tested,0);
+});
+
+test('weekday patterns weight native prices by time and skip unavailable blocks',async()=>{
+  const {marketPatterns}=await studyModule('patterns','../types',typeUrl);
+  const date='2025-12-05';
+  const [da,fcr]=marketPatterns({[date]:Array(24).fill(-1)},[date],
+    {config:{services:['fcr']},prices:[{date,fcr:[null,0,9,null,null,null]}]});
+  assert.equal(da.hours,24);
+  assert.equal(da.profile[4][14],-1);
+  assert.equal(fcr.hours,8);
+  assert.equal(fcr.profile[4][0],null);
+  assert.equal(fcr.profile[4][4],0);
+  assert.equal(fcr.p90,9);
+});

@@ -4,13 +4,17 @@ import { ApiError, request, validateStudy } from './lib/api';
 import { activeKey, useAnalysis } from './lib/useAnalysis';
 import { durationRange } from './lib/workspace';
 import { blank } from './lib/screen';
+import {previewSearch} from './lib/autoSize';
+import {SearchSetup} from './components/AutoSizing';
+import type {SearchConfig, SearchInputs} from './types';
 import StudyLibrary from './components/StudyLibrary';
 import type { Snapshot } from './components/StudyLibrary';
 import SizingResults from './components/SizingResults';
 import SolarWorkspaces, {type Workspace} from './components/SolarWorkspaces';
 import MarketPreview from './components/MarketPreview';
 import ReserveSetup from './components/ReserveSetup';
-import { markets, serviceLabels, type ReserveOptions } from './types';
+import {ChargeLimits, ReservePrices} from './components/ReserveInsights';
+import { markets, serviceLabels, type ReserveOptions, type Operation, type JointInfo } from './types';
 import type { BessParameters, Market, SizingState, StudyPreview, DeskWindow } from './types';
 
 const labels: Record<Market, string> = { daa: 'Day-ahead auction', ida: 'Intraday auction', idc: 'Intraday continuous (ID1)' };
@@ -25,16 +29,20 @@ const presets = [
   [String(year-1), iso(-12,1), iso(0,0)]
 ];
 const original:BessParameters={capacityMWh:4,maxPowerMW:1,roundtripEfficiency:.85,wearCostPerMWh:20,maxCyclesPerDay:null};
+const initialSearch:SearchInputs={stepMW:1,budget:NaN,costs:{...blank,mode:'parametric'}};
 const initial = {zone:'CZ', start:presets[0][1], end:presets[0][2]};
 
+const defaults:Operation={minimum:0,maximum:100,target:50,carry:false};
 const emptyOptions:ReserveOptions={services:[],source:'cz',calls:false,blockMinutes:240};
 
 function App() {
+  const [operation,operate]=useState(defaults);
+  const [preview,showPreview]=useState<{id:string;info:JointInfo}>();
   const [options,setOptions]=useState(emptyOptions);
   const [uploads,setUploads]=useState<File[]>([]);
   const [replaceInputs,replace]=useState(false);
   function restoreOptions(config=emptyOptions){
-    setOptions(config);setUploads([]);replace(false);
+    showPreview(undefined);setOptions(config);setUploads([]);replace(false);
   }
   const [workspace,go]=useState<Workspace>('standalone');
   const saveRef=useRef<(alternative?:typeof blank)=>void>(null);
@@ -48,6 +56,8 @@ function App() {
   const [linked, setLinked] = useState(true);
   const [period, setPeriod] = useState<DeskWindow>(initial);
   const [compare, setCompare] = useState(true);
+  const [automatic,auto]=useState(false);
+  const [search,configure]=useState<SearchInputs>(initialSearch);
   const [range,setRange]=useState([.5,8,.5]);
   const [sizes, setSizes] = useState('1, 2, 4');
   const [stopping, setStopping] = useState(false);
@@ -67,6 +77,11 @@ function App() {
   const joint=options.services.length>0;
   const reuse=!!(joint&&!replaceInputs&&study&&study.studyId===completed?.studyId&&result?.joint&&
     JSON.stringify(result.joint.config)===JSON.stringify(options));
+  const inputs=preview?.info??(reuse?result?.joint:undefined);
+  const unavailable=inputs&&inputs.config.services.some(k=>!inputs.coverage[k]);
+  const standalone=study?study.preview.markets.join()==='daa':!files.ida&&!files.idc;
+  const validOperation=!standalone||(operation.minimum>=0&&operation.maximum<=100&&operation.minimum<operation.maximum&&
+    operation.target>=operation.minimum&&operation.target<=operation.maximum);
   const eligible=study?.preview.includedDates;
   const issue=!joint?'':params.maxPowerMW<1?'Reserve bids require at least 1 MW.':
     (study?study.preview.markets.join()!=='daa':files.ida||files.idc)?'Use day-ahead prices without intraday files.':
@@ -76,7 +91,9 @@ function App() {
     options.source==='csv'&&!reuse&&!uploads.length?'Attach reserve CSV files.':'';
   const durations = compare ? sizes.split(',').map(Number).sort((a,b) => a-b) : [params.capacityMWh / params.maxPowerMW];
   const sweep=durationRange(range[0],range[1],range[2]);
-  const workload=durations.length*(study?.preview.modelledDays??0);
+  const plan=automatic?previewSearch(search,params.maxPowerMW,durations,joint):undefined;
+  const count=plan?.tested??durations.length;
+  const workload=count*(study?.preview.modelledDays??0);
   const validSizes = durations.length <= 24 && durations.every((h,i) => Number.isFinite(h) && h > 0 && (!i || h - durations[i-1] >= 1e-6));
   const validBattery = workload<=9500 && validSizes && (compare || (Number.isFinite(params.capacityMWh) && params.capacityMWh >= .01)) &&
     Number.isFinite(params.maxPowerMW) && params.maxPowerMW >= .01 &&
@@ -99,8 +116,8 @@ function App() {
   function create(){
     if(busy||analysis.actions.running){go('standalone');return;}
     if(!allowOpen())return;
-    restoreOptions();setCompleted(null);setRun(null);setPending(null);setSavedName('');setDraft(false);
-    setSetup(false);setParams(original);setCompare(true);setSizes('1, 2, 4');
+    operate(defaults);restoreOptions();setCompleted(null);setRun(null);setPending(null);setSavedName('');setDraft(false);
+    auto(false);configure(initialSearch);setSetup(false);setParams(original);setCompare(true);setSizes('1, 2, 4');
     setFiles({});setLinked(true);setPeriod(initial);setTimezone('Europe/Prague');setProduct('auto');
     go('standalone');analysis.reset();invalidate();setDraft(false);setWorking(true);
     request<{configured:boolean}>('/api/desk').then(async status=>{
@@ -133,8 +150,27 @@ function App() {
   // Only resume the job that was active on page load.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  function restoreSizes(batteries:BessParameters[],config?:SearchConfig){
+    auto(!!config);
+    if(config){
+      configure({stepMW:config.stepMW,budget:config.budget,costs:config.costs});
+      setParams({...batteries[0],maxPowerMW:config.limitMW,capacityMWh:config.limitMW*config.durations[0]});
+      setCompare(true);
+      setSizes(config.durations.join(', '));
+    }else{
+      configure(initialSearch);
+      setParams(batteries[0]);setCompare(batteries.length>1);
+      setSizes(batteries.map(b=>b.capacityMWh/b.maxPowerMW).join(', '));
+    }
+  }
+  function editInputs(){
+    if(!draft&&automatic&&analysis.costs.mode==='parametric')
+      configure({...search,costs:{...analysis.costs,offers:[]}});
+    setSetup(true);window.scrollTo({top:0});
+  }
   function restore(snapshot:Snapshot) {
     const {study,batteries,run,name} = snapshot;
+    operate(run.result?.operation??snapshot.operation??(run.result?.joint?defaults:{...defaults,target:0}));
     restoreOptions(run.result?.joint?.config??snapshot.options);
     go('standalone');setDraft(false);setCompleted(study);
     markSaved(JSON.stringify([snapshot.costs??blank,run.result?.benchmark?.id,run.result?.reserve?.id,run.result?.tests?.map(t=>t.id)??[]]));
@@ -144,11 +180,10 @@ function App() {
     setLinked(!!desk);
     if (desk) setPeriod({zone:desk.zone,start:desk.start,end:desk.end});
     setTimezone(study.preview.timezone);setProduct(study.preview.dayAheadProduct);
-    setParams(batteries[0]);setCompare(batteries.length>1);
-    setSizes(batteries.map(b=>b.capacityMWh/b.maxPowerMW).join(', '));
+    restoreSizes(batteries,run.result?.search??snapshot.search);
     window.scrollTo({top:0});
   }
-  function invalidate() { setFrozen(false); setStudy(null); resetRun(); }
+  function invalidate() { showPreview(undefined);setFrozen(false); setStudy(null); resetRun(); }
   function resetRun() {
     analysis.dismiss();setStopping(false);setPollError('');setError('');
     if(result)setDraft(true);
@@ -157,10 +192,10 @@ function App() {
     if(!completed||!result)return;
     const batteries=result.scenarios.map(s=>s.battery);
     if(!batteries.length)return;
-    restoreOptions(result.joint?.config);setStudy(completed);setParams(batteries[0]);setLinked(!!completed.preview.desk);
+    operate(result.operation??(result.joint?defaults:{...defaults,target:0}));
+    restoreOptions(result.joint?.config);setStudy(completed);setLinked(!!completed.preview.desk);
     if(completed.preview.desk)setPeriod(completed.preview.desk);
-    setFrozen(true);setFiles({});setCompare(batteries.length>1);
-    setSizes(batteries.map(b=>b.capacityMWh/b.maxPowerMW).join(', '));
+    setFrozen(true);setFiles({});restoreSizes(batteries,result.search);
     setTimezone(completed.preview.timezone);setProduct(completed.preview.dayAheadProduct);
     setDraft(false);setError('');setSetup(false);
   }
@@ -174,23 +209,28 @@ function App() {
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setWorking(false); }
   }
-  async function calculate() {
-    if (!study || !validBattery) return;
-    if(dirty&&!window.confirm('A successful run will replace the current unsaved results. Continue?'))return;
+  async function calculate(checkOnly=false) {
+    if (!study || !validBattery || (!checkOnly&&plan?.error)) return;
+    if(!checkOnly&&dirty&&!window.confirm('A successful run will replace the current unsaved results. Continue?'))return;
     setPending(null);setError('');setPollError('');setStopping(false);setWorking(true);
     try {
-      const body={studyId:study.studyId,durations,battery:compare?{...params,capacityMWh:durations[0]*params.maxPowerMW}:params};
+      const body={studyId:study.studyId,durations,search:automatic&&!checkOnly?search:undefined,operation:standalone?operation:undefined,battery:compare?{...params,capacityMWh:durations[0]*params.maxPowerMW}:params};
       const form=new FormData();
       if(joint){
-        form.append('config',JSON.stringify({...body,options,reuseRun:reuse?run?.runId:undefined}));
-        if(!reuse&&options.source==='csv') uploads.forEach(f=>form.append('files',f));
+        const reuseRun=checkOnly?undefined:preview?.id??(reuse?run?.runId:undefined);
+        form.append('config',JSON.stringify({...body,options,reuseRun}));
+        if(!reuseRun&&options.source==='csv') uploads.forEach(f=>form.append('files',f));
       }
-      const response=await request<{runId:string}>(joint?'/api/sizing/reserves':'/api/sizing',joint?
+      const response=await request<{runId:string}>(joint?'/api/sizing/reserves'+(checkOnly?'?preview=true':''):'/api/sizing',joint?
         {method:'POST',body:form}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-      sessionStorage.setItem(activeKey,JSON.stringify({id:response.runId,costs:analysis.costs}));setRunId(response.runId); }
+      if(!checkOnly)sessionStorage.setItem(activeKey,JSON.stringify({id:response.runId,costs:automatic?search.costs:analysis.costs}));
+      setRunId(response.runId);
+    }
     catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-      if (e instanceof ApiError && e.status === 404) setStudy(null);
+      if (e instanceof ApiError && e.status === 404) {
+        if(preview)showPreview(undefined); else setStudy(null);
+      }
     } finally { setWorking(false); }
   }
   useEffect(() => {
@@ -205,11 +245,17 @@ function App() {
         if(state.status==='completed'||state.status==='failed')sessionStorage.removeItem(activeKey);
         setPending(state); setPollError('');
         if(state.status==='completed'||state.status==='failed')setRunId(null);
+        if(state.status==='completed'&&state.kind==='reserve-preview'){
+          if(state.result?.joint)showPreview({id:state.runId,info:state.result.joint});
+          return;
+        }
         if(state.status==='completed'){
           if(result&&(state.result?.cancelled||state.result?.scenarios.some(s=>s.error))){
             setError('The replacement was incomplete. Your previous results are still available. '+(state.result.scenarios.find(s=>s.error)?.error??''));return;
           }
-          if(analysis.costs.offers?.length)analysis.change({...analysis.costs,offers:[]});
+          if(state.result?.cancelled&&!state.result.scenarios.length){setSetup(true);setError('Stopped before a complete comparison was available.');return;}
+          if(state.result?.search)analysis.change(state.result.search.costs);
+          else if(analysis.costs.offers?.length)analysis.change({...analysis.costs,offers:[]});
           if(state.result?.joint)restoreOptions(state.result.joint.config);
           setRun(state);setCompleted(study);analysis.changeMonth('');setSavedName('');setDraft(false);
         }
@@ -248,15 +294,15 @@ function App() {
       <div className="study-heading">
         <div>
           <h1>{showResults ? savedName || title+' · Battery sizing' : 'Battery sizing'}</h1>
-          {showResults && coverage ? <p className="sub">{title} · {dateRange} · {[...coverage.markets.map(m=>labels[m]),...(result?.joint?.config.services.map(k=>serviceLabels[k])??[])].join(' + ')} · {coverage.modelledDays}/{dates.length} days · Historical simulation</p> :
-          <p className="sub">Compare durations on the same delivery days or model a single battery.</p>}
+          {showResults && coverage ? <p className="sub">{title} · {dateRange} · {[...coverage.markets.map(m=>labels[m]),...(result?.joint?.config.services.map(k=>serviceLabels[k])??[])].join(' · ')} · {coverage.modelledDays}/{dates.length} days · Historical simulation</p> :
+          <p className="sub">Find a size within budget, compare durations or model a single battery.</p>}
         </div>
         <div className="flex flex-wrap gap-2">
           {showResults&&!hasData&&<button className="outline-action" onClick={()=>setSetup(true)}>Edit inputs</button>}
           {showResults&&hasData&&<>
             <span className="save-state">{dirty?'Unsaved changes':'Saved'}{draft?' · Inputs edited':''}</span>
             <button className="outline-action" disabled={analysis.actions.running||!analysis.valid} onClick={()=>saveRef.current?.()}><Save size={15}/>Save copy</button>
-            <button className="outline-action" disabled={analysis.actions.running} onClick={()=>{setSetup(true);window.scrollTo({top:0});}}><SlidersHorizontal size={15}/>{draft?'Review draft':'Edit inputs'}</button>
+            <button className="outline-action" disabled={analysis.actions.running} onClick={editInputs}><SlidersHorizontal size={15}/>{draft?'Review draft':'Edit inputs'}</button>
           </>}
           {result&&setup&&<button className="primary-action" disabled={busy} onClick={()=>setSetup(false)}>Back to results</button>}
         </div>
@@ -275,6 +321,9 @@ function App() {
         <aside className="space-y-4 min-w-0">
           <section className="size-panel">
             <h2 className="font-semibold flex items-center gap-2 mb-4"><ChartColumn size={18} className="text-sky-300"/>Market prices</h2>
+            <ReserveSetup options={options} change={v=>{resetRun();showPreview(undefined);setOptions(v);}} files={uploads}
+              upload={v=>{resetRun();showPreview(undefined);setUploads(v);replace(true);}} busy={busy} reuse={reuse}
+              refresh={()=>{resetRun();replace(true);}} issue={issue}/>
             {frozen && study ? <div className="space-y-3">
               <strong>{title} · Saved prices</strong><p className="sub">{dateRange} · {study.preview.markets.join(' + ').toUpperCase()}</p>
               <p className="sub">Recalculate with these frozen inputs, or select new prices. Reattach any optional CSV files when changing prices.</p>
@@ -326,16 +375,21 @@ function App() {
               <button onClick={() => void validate()} disabled={linked ? !period.start || !period.end || period.start > period.end : !Object.keys(files).length}
                 className="w-full rounded-md bg-white/10 hover:bg-white/15 py-2.5 text-sm disabled:opacity-40">{working && !study ? 'Loading…' : study ? 'Refresh price preview' : 'Preview prices & coverage'}</button>
             </fieldset>}
-            <ReserveSetup options={options} change={v=>{resetRun();setOptions(v);}} files={uploads}
-              upload={v=>{resetRun();setUploads(v);replace(true);}} busy={busy} reuse={reuse}
-              refresh={()=>{resetRun();replace(true);}} issue={issue}/>
           </section>
           <section className="size-panel">
             <h2 className="font-semibold flex gap-2 items-center mb-4"><BatteryCharging size={19} className="text-sky-300"/>Battery settings</h2>
           <fieldset disabled={busy} className="space-y-4 disabled:opacity-60">
-            <div className="flex gap-2">
-              <button className="size-chip" aria-pressed={compare} onClick={() => { if (!compare) { resetRun(); setCompare(true); } }}>Compare sizes</button>
-              <button className="size-chip" aria-pressed={!compare} onClick={() => { if (compare) { resetRun(); setCompare(false); } }}>Single battery</button>
+            <div className="flex flex-wrap gap-2">
+              <button className="size-chip" aria-pressed={compare&&!automatic} onClick={()=>{resetRun();auto(false);setCompare(true);}}>Compare sizes</button>
+              <button className="size-chip" aria-pressed={!compare} onClick={()=>{resetRun();auto(false);setCompare(false);}}>Single battery</button>
+              <button className="size-chip" aria-pressed={automatic} onClick={()=>{
+                if(automatic)return;
+                resetRun();setCompare(true);auto(true);
+                if(sizes==='1, 2, 4')setSizes('1, 2, 3, 4');
+                if(search===initialSearch)configure({...search,
+                  stepMW:joint?1:Math.max(.01,Math.min(1,params.maxPowerMW/4)),
+                  costs:analysis.costs.mode==='parametric'?{...analysis.costs,offers:[]}:initialSearch.costs});
+              }}>Auto size</button>
             </div>
             {compare&&<details className="range-form"><summary>Generate a duration range</summary>
               <div className="grid grid-cols-3 gap-2 my-3">{['From h','To h','Step h'].map((label,i)=><label key={label}>{label}
@@ -346,11 +400,11 @@ function App() {
             </details>}
             {compare && <label className="block text-sm text-slate-300">Durations in hours
               <input className={inputClass + ' mt-1.5'} value={sizes} onChange={e => { resetRun(); setSizes(e.target.value); }}/>
-              <span className="block mt-1 text-xs text-slate-400">{validSizes && Number.isFinite(params.maxPowerMW) ? durations.map(h => Number((h * params.maxPowerMW).toFixed(4))).join(' / ') + ' MWh at common power' : 'Enter 1–24 distinct positive hours separated by commas.'}</span>
+              <span className="block mt-1 text-xs text-slate-400">{validSizes && Number.isFinite(params.maxPowerMW) ? durations.map(h => Number((h * params.maxPowerMW).toFixed(4))).join(' / ') + (automatic?' MWh at the grid limit':' MWh at common power') : 'Enter 1–24 distinct positive hours separated by commas.'}</span>
             </label>}
             {([
               ['capacityMWh', 'Usable capacity (MWh)', .01, undefined, .1],
-              ['maxPowerMW', 'Grid-side power (MW)', .01, undefined, .1],
+              ['maxPowerMW', automatic?'Grid limit (MW)':'Grid-side power (MW)', .01, undefined, .1],
               ['roundtripEfficiency', 'Round-trip efficiency (%)', .01, 100, 1],
               ['wearCostPerMWh', 'Wear cost (EUR / internal discharged MWh)', 0, undefined, 1],
             ] as const).filter(([key]) => !compare || key !== 'capacityMWh').map(([key, label, min, max, step]) => <label key={key} className="block text-sm text-slate-300">
@@ -359,7 +413,9 @@ function App() {
                 onChange={e => changeBattery(key, e.target.valueAsNumber / (key === 'roundtripEfficiency' ? 100 : 1))} />
               {(!Number.isFinite(params[key])||params[key]<min/(key==='roundtripEfficiency'?100:1)||(max&&params[key]>1))&&<span role="alert" className="block text-xs mt-1">{key==='roundtripEfficiency'?'Enter an efficiency above 0 and up to 100%.':key==='wearCostPerMWh'?'Enter a wear cost of zero or more.':'Enter a positive value.'}</span>}
             </label>)}
-            <p className="sub">Duration uses internal usable MWh ÷ grid MW. AC energy delivered from full equals internal MWh × √efficiency.</p>
+            {automatic&&<SearchSetup value={search} change={next=>{resetRun();configure(next);}}/>}
+            {plan&&(plan.error?<p role="alert">{plan.error}</p>:<p className="sub">{count} of {plan.total} sizes within budget. {plan.total===durations.length&&'Only one power level. Increase the grid limit or reduce the step for a wider search.'}</p>)}
+            <p className="sub">Duration uses internal usable MWh ÷ grid MW. AC delivery uses the charge window and discharge efficiency.</p>
             {validSizes&&study&&<p className="sub" role={workload>9500?'alert':undefined}>{workload.toLocaleString()} of 9,500 battery-days. {workload>9500?'Reduce sizes or shorten the detailed study. Use Market history for longer runs.':''}</p>}
             {analysis.costs.offers?.length?<p className="notice">A new physical calculation clears supplier offers. Save a copy first.</p>:null}
             <p className="text-xs text-slate-400 leading-relaxed">The selected wear cost influences dispatch and applies per internal discharged MWh. Calibrate it to the battery; zero disables the wear penalty.</p>
@@ -371,7 +427,8 @@ function App() {
               </label><p className="text-xs text-slate-400 mt-2">Leave blank unless a warranty or agreement requires a daily limit. Capacity, power and energy-balance limits always apply.</p>
             </details>
           </fieldset>
-          <p className="text-xs text-slate-400 mt-4 leading-relaxed">Sizing starts and ends each day empty. The separate reserve comparison uses 50% at both ends. A cycle is internal discharged MWh divided by capacity. Physical charging and discharging cannot overlap, even at 100% efficiency.</p>
+          {standalone?<ChargeLimits value={operation} disabled={busy} valid={validOperation} change={v=>{resetRun();operate(v);}}/>:
+            <p className="sub mt-3">Sequential intraday studies start and end each day empty.</p>}
           {params.maxCyclesPerDay!==null&&params.maxCyclesPerDay<0&&<p role="alert">Daily cycle limit must be zero or more.</p>}
           </section>
         </aside>
@@ -379,23 +436,30 @@ function App() {
           {error && <div role="alert" className="rounded-xl p-4 flex gap-2 text-rose-200 bg-rose-500/10"><AlertCircle size={19}/>{error}</div>}
           {study?.preview.canRun && <section className="size-panel">
             <div className="flex gap-3 justify-between items-center flex-wrap">
-              <div><h2 className="font-semibold">{validBattery ? params.maxPowerMW + ' MW · ' + durations.map(h => +h.toFixed(4) + ' h').join(' / ') : 'Check battery settings'}</h2>
-                <p className="text-sm text-slate-400 mt-1">{study.preview.desk && study.preview.desk.zone + " · "}{study.preview.modelledDays} eligible days{validBattery&&<> · {+(params.roundtripEfficiency*100).toFixed(2)}% efficiency · €{params.wearCostPerMWh}/MWh wear</>}</p>
+              <div><h2 className="font-semibold">{validBattery ? (automatic?'Up to ':'')+params.maxPowerMW + ' MW · ' + durations.map(h => +h.toFixed(4) + ' h').join(' / ') : 'Check battery settings'}</h2>
+                <p className="text-sm text-slate-400 mt-1">{study.preview.desk && study.preview.desk.zone + " · "}{study.preview.modelledDays} eligible {study.preview.modelledDays===1?'day':'days'}{validBattery&&<> · {+(params.roundtripEfficiency*100).toFixed(2)}% efficiency · €{params.wearCostPerMWh}/MWh wear</>}</p>
               </div>
-              <button onClick={() => void calculate()} disabled={busy || !validBattery || !!issue} className="primary-action">
-                <Play size={16}/>{busy ? 'Calculating…' : compare ? 'Run comparison' : 'Run optimization'}
+              <div className="flex flex-wrap gap-2">
+              {joint&&!reuse&&<button className="outline-action" disabled={busy||!validBattery||!validOperation||!!issue}
+                onClick={()=>void calculate(true)}>{preview?'Refresh reserve prices':'Preview reserve prices'}</button>}
+              <button onClick={() => void calculate()} disabled={busy || !validBattery || !validOperation || !!issue || unavailable || !!plan?.error} className="primary-action">
+                <Play size={16}/>{busy ? 'Calculating…' : automatic ? 'Find best size' : compare ? 'Run comparison' : 'Run optimization'}
               </button>
+              </div>
             </div>
+            {plan&&<p className="sub mt-2">{plan.error||count+' affordable sizes · '+(search.costs.illustrative?'illustrative costs':'user costs')}</p>}
+            {joint&&<p className="sub mt-2">Day-ahead + {options.services.map(k=>serviceLabels[k]).join(' · ')} · {options.calls&&options.services.some(k=>k!=='fcr')?'With activation':'Capacity only'}</p>}
             {study.preview.excludedDays > 0 && <p className="text-sm text-amber-200 mt-2">{study.preview.excludedDays} excluded days · see coverage below</p>}
             {busy && runId && <div aria-live="polite" className="mt-4 text-sm">
               <progress className="w-full accent-sky-400" max={pending?.total || 1} value={pending?.completed || 0}/>
-              <span>{pending?.scenario ? 'Size ' + pending.scenario + ' of ' + durations.length + ' · ' + pending.currentDate + ' · ' + pending.completed + ' / ' + pending.total + ' scenario-days' : pending?.currentDate || 'Starting…'}</span>
+              <span>{pending?.scenario ? 'Size ' + pending.scenario + ' of ' + count + ' · ' + pending.currentDate + ' · ' + pending.completed + ' / ' + pending.total + ' scenario-days' : pending?.currentDate || 'Starting…'}</span>
               <button className="ml-3 text-sky-300" disabled={stopping} onClick={() => {
                 setStopping(true); request('/api/sizing/' + runId + '/cancel',{method:'POST'}).catch(e => { setError(e.message); setStopping(false); });
               }}>{stopping ? 'Stopping…' : 'Cancel'}</button>
               {pollError && <p className="text-amber-200">{pollError}</p>}
             </div>}
           </section>}
+          {inputs&&<ReservePrices key={preview?.id??run?.runId} info={inputs}/>}
           {study && <MarketPreview key={study.studyId} study={study} compact={!!result}/>}
 
           {!study && !error && <div className="size-panel text-slate-400">{working ? 'Checking available market data…' : 'Preview prices to check eligible days, then run one battery or compare durations.'}</div>}
@@ -403,7 +467,7 @@ function App() {
         </div>
       </div>
       </div>
-      <footer className="study-note">Perfect foresight · Daily start and end charge is 50% with reserves and 0% for energy-only sizing. Margins exclude trading fees and capital costs. The Investment tab uses your project assumptions. Save a copy before leaving. Unsaved runs expire after one hour.</footer>
+      <footer className="study-note">Perfect foresight · The separate Reserves backtest uses a daily 50% target. Margins exclude trading fees and capital costs. The Investment tab uses your project assumptions. Save a copy before leaving. Unsaved runs expire after one hour.</footer>
     </main>
   </SolarWorkspaces>;
 }

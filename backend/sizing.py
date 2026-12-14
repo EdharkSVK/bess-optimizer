@@ -15,16 +15,20 @@ from .engine import optimize, solver_info, CalculationError
 from .workbook import workbook
 from .library import register_library
 from .economics import Costs
+from .auto_size import Search, candidates, search_sizes
 from .stress import register_tests
 from .value import enrich
 from .joint import CONTRIBUTIONS, optimize_joint, prepare, settings
 from .reserve_api import ReserveOptions, read_uploads
+from .reserve import Operation
 
 
 class Sweep(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     studyId: str
     battery: Battery
+    operation: Operation | None = None
+    search: Search | None = None
     durations: list[float] = Field(min_length=1, max_length=24)
 
 
@@ -51,8 +55,10 @@ def compare(study, batteries, context, progress):
             progress({**update, "completed": index * len(study.days) + update["completedDays"],
                       "scenario": index + 1})
         try:
-            if context.get("joint"):
-                result = optimize_joint(study, battery, context["joint"], report)
+            if context.get("operation") or context.get("joint"):
+                operation = Operation.model_validate(context.get("operation") or {})
+                result = optimize_joint(study, battery, context.get("joint"), report, operation,
+                                        compare=context.get("physical", True), cache=cache)
             else:
                 result = (cache.calculate if cache else optimize)(study, battery, report)
         except Cancelled:
@@ -67,6 +73,8 @@ def compare(study, batteries, context, progress):
         daily = []
         for day in result["daily"]:
             daily.append({k: day[k] for k in ("date", "totalRevenue", "wearCost", "wearAdjustedMargin", "cycles")})
+            if "comparison" in day:
+                daily[-1]["comparison"] = day["comparison"]
             # All amounts are signed cash flows, including financial closures.
             flows = dict(sales=0., purchases=0., negativeBuys=0., negativeSales=0.)
             if context.get("joint"):
@@ -106,6 +114,8 @@ def compare(study, batteries, context, progress):
 def register_sizing(app, lock, studies, runs, cleanup, enqueue):
     @app.post("/api/sizing", status_code=202)
     def start(body: Sweep):
+        if body.operation:
+            return submit(body)
         try:
             solver_info()
         except CalculationError as exc:
@@ -113,16 +123,16 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
         return submit(body)
 
     @app.post("/api/sizing/reserves", status_code=202)
-    def joint_sizing(config: str = Form(...), files: list[UploadFile] | None = File(None)):
+    def joint_sizing(config: str = Form(...), files: list[UploadFile] | None = File(None), preview: bool = False):
         try:
             body = JointSweep.model_validate_json(config)
         except ValidationError:
             raise HTTPException(422, "Check reserve options, durations and battery settings.") from None
-        if body.reuseRun and files:
+        if body.reuseRun and (files or preview):
             raise HTTPException(422, "Choose saved reserve inputs or new files.")
-        return submit(body, [] if body.reuseRun else read_uploads(body.options, files))
+        return submit(body, [] if body.reuseRun else read_uploads(body.options, files), preview)
 
-    def submit(body, uploads=None):
+    def submit(body, uploads=None, preview=False):
         durations = sorted(body.durations)
         if durations[0] <= 0 or any(b - a < 1e-6 for a, b in zip(durations, durations[1:])):
             raise HTTPException(422, detail="Choose distinct positive durations.")
@@ -133,6 +143,12 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
             if not math.isfinite(capacity) or capacity <= 0 or (batteries and capacity <= batteries[-1].capacityMWh):
                 raise HTTPException(422, detail="Choose finite, distinct capacities.")
             batteries.append(Battery(**{**base.model_dump(), "capacityMWh": capacity}))
+        if body.search and not preview:
+            try:
+                grid, groups = candidates(base, durations, body.search, isinstance(body, JointSweep))
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            batteries = [b for group in groups for _, b in group]
         with lock:
             cleanup()
             record = studies.get(body.studyId)
@@ -145,6 +161,10 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
                 raise HTTPException(422, detail="Split this study into fewer than 9,501 scenario-days.")
             record["touched"] = time.monotonic()
             context = {"cache": app.state.cache, "study": study, "details": {}, "cancel": Event(), "batteries": batteries}
+            if body.operation and study.preview["markets"] != ["daa"]:
+                raise HTTPException(422, "Custom charge limits require day-ahead prices without intraday trades.")
+            if body.operation or isinstance(body, JointSweep):
+                context["operation"] = (body.operation or Operation()).model_dump()
             cfg = None
             if isinstance(body, JointSweep):
                 try:
@@ -153,17 +173,39 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
                     raise HTTPException(422, str(exc)) from None
                 context["options"] = body.options.model_dump()
                 if body.reuseRun:
-                    prior = lookup(body.reuseRun)["_context"]
+                    parent = lookup(body.reuseRun, False)
+                    if parent["kind"] not in ("sizing", "reserve-preview") or parent["status"] != "completed":
+                        raise HTTPException(422, "Choose a completed reserve preview or sizing run.")
+                    prior = parent["_context"]
                     frozen = prior.get("joint")
                     if (not frozen or prior["study"].id != study.id
                             or frozen["info"]["config"] != context["options"]):
                         raise HTTPException(422, "Saved reserve inputs do not match these settings.")
+                    if not all(frozen["info"]["coverage"].values()):
+                        raise HTTPException(422, "Each selected reserve needs at least one complete block.")
                     context["joint"] = frozen
+
+            if preview:
+                def check(progress):
+                    frozen = prepare(study, cfg, uploads, progress, context["cancel"], preview=True)
+                    if not frozen:
+                        return dict(cancelled=True)
+                    context["joint"] = frozen
+                    return dict(cancelled=False, joint=frozen["info"])
+                return enqueue("reserve-preview", len(study.days), check, context)
+
+            if body.search:
+                context["search"] = dict(**body.search.model_dump(), limitMW=base.maxPowerMW, durations=durations)
 
             def work(progress):
                 if cfg and not context.get("joint"):
                     context["joint"] = prepare(study, cfg, uploads, progress, context["cancel"])
-                result = compare(study, batteries, context, progress)
+                if body.search:
+                    result = search_sizes(study, context, progress, compare, body.search, grid, groups)
+                else:
+                    result = compare(study, batteries, context, progress)
+                if context.get("operation"):
+                    result["operation"] = context["operation"]
                 if context.get("joint"):
                     result["joint"] = context["joint"]["info"]
                 return result
@@ -174,7 +216,7 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
         with lock:
             cleanup()
             row = runs.get(run_id)
-            if not row or row.get("kind") not in (("sizing",) if complete else ("sizing","stress","benchmark","reserve")):
+            if not row or row.get("kind") not in (("sizing",) if complete else ("sizing","stress","benchmark","reserve","reserve-preview")):
                 raise HTTPException(404, detail="Comparison expired. Please rerun.")
             if complete and row["status"] != "completed":
                 raise HTTPException(409, detail="Comparison is not ready.")
@@ -200,7 +242,7 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
         study = ctx["study"]
         with lock:
             studies[study.id] = dict(study=study, touched=time.monotonic())
-        return dict(options=ctx.get("options"), study=dict(studyId=study.id, preview=study.preview, prices=preview_prices(study)),
+        return dict(search=ctx.get("search"), options=ctx.get("options"), operation=ctx.get("operation"), study=dict(studyId=study.id, preview=study.preview, prices=preview_prices(study)),
                     batteries=[b.model_dump() for b in ctx["batteries"]],
                     run={k:v for k,v in row.items() if k not in ("_context","touched")})
 

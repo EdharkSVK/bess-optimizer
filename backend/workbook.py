@@ -49,6 +49,10 @@ def workbook(run_id, context, result, costs=None):
     monthly = sheet("05_Monthly", period_headers)
     daily = sheet("06_Daily", period_headers)
     joint = result.get("joint")
+    op = result.get("operation")
+    operations = ("Charge limits %.2f–%.2f%%, target %.2f%%. " % (op["minimum"], op["maximum"], op["target"]) +
+                  ("Rolling 48 hours, reset at gaps." if op["carry"] else "Daily start and end at target.") if op else
+                  "Daily 50% start and end." if joint else "Daily empty start and end.")
     reserve_fields = (["scheduledMW", "actualMW", "upMW", "downMW", "fcrMW", "upRate", "downRate",
                        "fcrRate", "upFee", "downFee", "fcrFee", "upFraction", "downFraction", "upPrice",
                        "downPrice", "upMWh", "downMWh", "activationEUR", "upProcuredMW", "downProcuredMW",
@@ -60,8 +64,10 @@ def workbook(run_id, context, result, costs=None):
     coverage = sheet("09_Coverage", ["Day", "Eligibility", "Reason"], [16, 20, 110])
     issues = sheet("10_Validation", ["Market", "File", "Date", "Row", "Code", "Issue", "Missing starts"], [12, 38, 16, 12, 26, 75, 75])
     audit = sheet("11_Audit", ["Item", "Value"], [35, 100])
+    strategy = ["baseEUR", "afrrEUR", "fcrEUR", "upliftEUR", "opportunityEUR", "callEffectEUR",
+                "upHours", "downHours", "fcrHours", "upMWhReserved", "downMWhReserved", "fcrMWhReserved"] if joint else []
     drivers = sheet("12_Revenue_drivers", ["Duration (h)", "Delivery date", "Sales EUR", "Purchases EUR",
-        "Negative price buys EUR", "Negative price sales EUR", "Wear EUR", "Margin EUR", "Added margin EUR", *fee_fields])
+        "Negative price buys EUR", "Negative price sales EUR", "Wear EUR", "Margin EUR", "Added margin EUR", *fee_fields, *strategy])
     concentration = sheet("13_Incremental_value", ["From hours", "To hours", "Added margin EUR",
         "Top 10 days EUR", "April to September EUR", "Best day", "Best day EUR", "Days below EUR 0.005"])
     previous = None
@@ -71,7 +77,7 @@ def workbook(run_id, context, result, costs=None):
         ("Modelled days", len(study.days)), ("Excluded days", preview["excludedDays"]),
         ("Outcome", "Cancelled · completed scenarios only" if result["cancelled"] else "See Assumptions for scenario status"),
         ("Interpretation", "Perfect foresight within each stage. Historical potential only. No forecast or execution guarantee."),
-        ("Operations", "Day-ahead and reserves co-optimised. Daily start and end charge 50%. Whole MW bids." if joint else "Sizing starts and ends each day empty. No overnight carry. Fixed 96 quarters per modelled day."),
+        ("Operations", operations),
         ("Margin", "Day-ahead plus capacity fees and activation less wear on actual discharge." if joint else "Trading gross less wear on internal discharge. Excludes fees, other costs and unmodelled markets."),
         ("Buy and sell", "Volume-weighted trade prices including financial closures. Blank when no volume."),
         ("Periods", "Only eligible days. Partial years and months are not annualized. Exclusions are never replaced with zero."),
@@ -85,6 +91,8 @@ def workbook(run_id, context, result, costs=None):
                  "DA product": preview["dayAheadProduct"], **desk}.items():
         append(audit, k, str(v))
     if joint:
+        append(readme, "Strategy margins", "Sheet 12 compares day-ahead, aFRR and FCR after wear. Uplift uses matched charge limits. Reserved MW-hours are capacity, not energy.")
+        append(readme, "IRR and payback", "Only with at least 99% of eligible blocks for each selected service, in addition to the annual sample test.")
         append(readme, "Reserve sizing", str(joint["config"]))
         append(readme, "Eligible blocks", f'{joint["coverage"]} out of {joint["blocks"]} per service. Missing blocks disable that service.')
         append(readme, "Reserve dispatch", "Rates EUR/MW/h, fees EUR, activation prices EUR/MWh. Buy and sell averages cover day-ahead only.")
@@ -124,7 +132,8 @@ def workbook(run_id, context, result, costs=None):
             if previous:
                 changes[d["date"]] = d["wearAdjustedMargin"] - previous[d["date"]]
             append(drivers, hours, d["date"], d["sales"], d["purchases"], d["negativeBuys"],
-                   d["negativeSales"], -d["wearCost"], d["wearAdjustedMargin"], changes.get(d["date"]), *(d[k] for k in fee_fields))
+                   d["negativeSales"], -d["wearCost"], d["wearAdjustedMargin"], changes.get(d["date"]), *(d[k] for k in fee_fields),
+                   *(d.get("comparison", {}).get(k) for k in strategy))
         if previous:
             best = max(changes, key=changes.get)
             append(concentration, previous_hours, hours, s["delta"], sum(sorted(changes.values(), reverse=True)[:10]),
@@ -151,6 +160,7 @@ def workbook(run_id, context, result, costs=None):
     if analysis:
         inputs = sheet("14_Cost_inputs", ["Project screen", "Value"], [40, 100])
         for k, v in [
+            ("Reserve coverage", str(analysis["reserveCoverage"]) if joint else "Energy only"),
             ("Mode",costs.mode),
             ("Illustration", "Example inputs only" if costs.illustrative else "Analyst inputs or unspecified"),
             ("Energy EUR/kWh", costs.energy), ("Power EUR/kW", costs.power),
@@ -161,7 +171,7 @@ def workbook(run_id, context, result, costs=None):
             ("Eligible years", analysis["base"]["years"]),
             ("Basis", "Annual charges prorated by eligible days in each calendar year. No extrapolation."),
             ("Operating", "Availability × (gross × realisation less wear). No dispatch change for cost edits."),
-            ("Stress", "Price shocks affect day-ahead only. Frozen reserve inputs. Awards reoptimised." if joint else "Each case independently reoptimised. Price shocks apply to all markets separately."),
+            ("Stress", "Day-ahead price and product-specific fee shocks reoptimise awards independently." if joint else "Each case independently reoptimised. Price shocks apply to all markets separately."),
             ("Spread", "Compress each product price toward its own market daily mean by the stated percent."),
             ("Break-even", "Negative headroom means the remaining charges already exceed available margin."),
             ("Returns", "IRR and simple payback repeat mean annual operating less fixed costs over project life. Whole years with at least 99% coverage. No terminal value."),
@@ -176,7 +186,7 @@ def workbook(run_id, context, result, costs=None):
         risk = sheet("17_Concentration", ["Duration h", "Basis", "Days removed", "Removed EUR", "Remaining EUR",
             "Remaining EUR per MWh"], [18, 30])
         good = [s for s in result["scenarios"] if not s.get("error")]
-        units = dict(floor="EUR/MWh", cap="EUR/MWh", compress="%", efficiency="%", wear="EUR/MWh", cycles="/day")
+        units = dict(upFee="%", downFee="%", fcrFee="%", floor="EUR/MWh", cap="EUR/MWh", compress="%", efficiency="%", wear="EUR/MWh", cycles="/day")
         for case, values in zip([result, *result.get("tests", [])], [analysis["base"], *analysis["tests"]]):
             shock = case.get("shock")
             label = (f"{shock['kind']} {shock['value']:g} {units[shock['kind']]}" if shock else "Historical")
@@ -217,6 +227,12 @@ def workbook(run_id, context, result, costs=None):
                     append(table,*record.values())
                 return table
 
+        if "search" in result:
+            search = result["search"]
+            records("27_Auto_sizing", search["grid"])
+            append(inputs, "Original auto sizing · full study", json.dumps({k:v for k,v in search.items() if k != "grid"}))
+            append(readme, "Auto sizing", "27_Auto_sizing uses original costs and full dates. Detailed sheets cover the best tested power.")
+            append(readme, "Search result", "Positive net" if search["positive"] else "No positive net. Compare with no build.")
         records("19_Utilisation", analysis.get("value",[]))
         records("20_Supplier_offers",analysis["offers"])
         for key,prefix in (("history","21_Study"),("markets","22_Market")):

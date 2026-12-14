@@ -1,4 +1,9 @@
+import Overview from './Overview';
+import {SearchGrid} from './AutoSizing';
+import {MarketPatterns} from './MarketPatterns';
+import {sameTerms} from '../lib/autoSize';
 import Reserves from './Reserves';
+import {Strategies,ReservePrices} from './ReserveInsights';
 import {serviceLabels, type JointInfo} from '../types';
 import { useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -99,9 +104,8 @@ function Detail({url,dispatch,pair,heat,metric,setMetric,...period}:ViewPeriod &
 }
 
 type Analysis=ReturnType<typeof useAnalysis>;
-const sections = ['Summary','Sizing','Risk & drivers','Investment','Dispatch','Reserves'] as const;
+const sections = ['Overview','Markets','Sizing','Investment','Dispatch'] as const;
 type Section = typeof sections[number];
-const pages={Reserves:[],Summary:[],Sizing:['Duration curve','Detailed totals'],Investment:[],'Risk & drivers':['Stress tests','Revenue drivers','Concentration','Annual history','Market history'],Dispatch:['Schedule','Typical profile']};
 type StudyProps={study:StudyPreview;analysis:Analysis;run:SizingState;alternative:(v:Costs)=>void};
 
 function JointSummary({info,good}:{info:JointInfo;good:Scenario[]}) {
@@ -130,9 +134,20 @@ function JointSummary({info,good}:{info:JointInfo;good:Scenario[]}) {
 
 function Results({good:allGood,study,url,analysis,run,alternative}: StudyProps & {good:Scenario[];url:string}) {
   const joint=run.result?.joint;
-  const [section, setSection] = useState<Section>('Summary');
-  const [tabs,tab] = useState<Record<Section,string>>({'Reserves':'Reserves','Summary':'Summary','Sizing':'Duration curve','Investment':'Investment','Risk & drivers':'Stress tests','Dispatch':'Schedule'});
-  const view=tabs[section];
+  const op=run.result?.operation;
+  const hasStrategies=!!joint&&!!allGood[0].daily[0].comparison;
+  const search=run.result?.search;
+  const changed=!!search&&!sameTerms(search.costs,analysis.costs);
+  const pages:Record<Section,string[]>={
+    Overview:[],
+    Markets:[...(hasStrategies?['Strategies']:[]),...(joint?['Revenue by market']:[]),'Revenue drivers',
+      ...(joint?.prices||Object.keys(study.prices).length?['Price patterns']:[]),'Concentration','Market history','Reserves'],
+    Sizing:[...(search?['Sizing grid']:[]),'Duration curve','Detailed totals','Annual history'],
+    Investment:['Costs & returns','Stress tests'], Dispatch:['Schedule','Typical profile']
+  };
+  const [section, setSection] = useState<Section>('Overview');
+  const [tabs,tab] = useState<Record<Section,string>>({Overview:'Summary',Markets:pages.Markets[0],Sizing:pages.Sizing[0],Investment:'Costs & returns',Dispatch:'Schedule'});
+  const view=tabs[section]==='Costs & returns'?'Investment':tabs[section];
   function open(key:Section,page?:string){
     if(page)tab({...tabs,[key]:page});
     setSection(key);
@@ -140,8 +155,8 @@ function Results({good:allGood,study,url,analysis,run,alternative}: StudyProps &
   }
   const {month,changeMonth:setMonth}=analysis;
   const good=inPeriod(allGood,month);
-  const [pair, setPair] = useState(good.length-1);
-  const [incremental, setIncremental] = useState(good.length>1);
+  const [pair, setPair] = useState(search?.index??good.length-1);
+  const [incremental, setIncremental] = useState(false);
   const [date, setDate] = useState('');
   const [grain,setGrain]=useState<PeriodGrain>('day');
   const [metric,setMetric]=useState<ProfileMetric>('chargeMW');
@@ -177,28 +192,32 @@ function Results({good:allGood,study,url,analysis,run,alternative}: StudyProps &
   function explore(key:string) {
     if(key.length===10){inspect(key);return;}
     if(key)setMonth(key);
-    open('Risk & drivers','Revenue drivers');
+    open('Markets','Revenue drivers');
   }
   const b = size.battery;
   const single = good.length === 1;
   const source = study.preview;
   const quality=history(source,month);
+  if(analysis.financial){
+    const years=analysis.financial.base.annualYears;
+    quality.label=years>1?'Multi-year benchmark':years?'Annual benchmark':quality.dates.length<90?'Exploratory':'Partial coverage';
+  }
   const tests=(run.result?.tests??[]).map(t=>({...t,scenarios:inPeriod(t.scenarios,month)}));
   const fin=analysis.financial?.base.rows[pair];
   const worst=worstCase(tests,pair);
   const periods=[...new Set(allGood[0].daily.map(d=>d.date.slice(0,7)))];
   const years=[...new Set(periods.map(d=>d.slice(0,4)))];
   const external=view==='Market history';
-  const allSizes=section==='Investment'||section==='Sizing'||external||view==='Annual history';
+  const allSizes=view==='Investment'||section==='Sizing'||external||view==='Revenue by market'||view==='Price patterns';
   const detail=view==='Schedule'||view==='Typical profile';
   return <div className="space-y-4">
     <div className="study-bar">
       <nav className="study-tabs" aria-label="Study sections">
         {sections.map(label => <button key={label} aria-current={section===label?'page':undefined} onClick={()=>open(label)}>{label}</button>)}
       </nav>
-      {section!=='Reserves'&&<div className="scope-row">
-        <b>{external?'Day-ahead benchmark':source.desk?.zone??'CSV'} · {fmt(b.maxPowerMW)} MW</b>
-        {!external&&<>
+      {view!=='Reserves'&&<div className="scope-row">
+        <b>{view==='Sizing grid'?'Full search':external?'Day-ahead benchmark':source.desk?.zone??'CSV'} · {view==='Sizing grid'&&search?'≤ '+fmt(search.limitMW):fmt(b.maxPowerMW)} MW</b>
+        {!external&&view!=='Sizing grid'&&<>
         <select aria-label="Study period" value={month} onChange={e=>setMonth(e.target.value)}>
           <option value="">Full study</option>{years.length>1&&years.map(y=><option key={y} value={y}>{y}</option>)}{periods.map(k=><option key={k} value={k}>{dateLabel(k)}</option>)}
         </select>
@@ -214,12 +233,16 @@ function Results({good:allGood,study,url,analysis,run,alternative}: StudyProps &
           <Popover title="Assumptions & coverage" trigger="Assumptions & data">
             <div className="space-y-3">
               <p>{quality.label} · {quality.dates.length} days included · {quality.clock} clock changes · {quality.other} other exclusions</p>
-              <p className="sub">Exploratory below 90 days. Annual benchmarks need at least 99% of one calendar year. Multi-year requires two or more such years. These labels describe coverage only.</p>
+              <p className="sub">Exploratory below 90 days. Annual benchmarks need whole years, at least 99% of days and 99% of eligible blocks for each reserve. These labels describe coverage only.</p>
               {!!quality.excluded.length&&<details><summary>Excluded dates in this period</summary>{quality.excluded.map(d=><p key={d.date}>{d.date} · {d.reasons.join(', ')}</p>)}</details>}
       <section className="size-panel space-y-3">
         <h2>Calculation basis</h2>
         <p>{fmt(b.maxPowerMW)} MW · {good.map(s=>fmt(s.battery.capacityMWh)).join(' / ')} MWh · {fmt(b.roundtripEfficiency*100)}% round-trip efficiency · €{fmt(b.wearCostPerMWh)} per internal discharged MWh · {b.maxCyclesPerDay===null?'No daily cycle cap':b.maxCyclesPerDay+' cycles/day max'}</p>
-        <p className="sub">{joint?'Perfect foresight with joint day-ahead and reserve dispatch. 50% charge at each daily boundary. Buy and sell prices cover day-ahead only.':'Perfect foresight within each sequential market stage. Empty at each daily boundary.'} No overnight carry, fees, liquidity constraints or annualization. Historical results exclude clock changes and incomplete days.</p>
+        <p className="sub">Perfect foresight. {op?`Charge limits ${op.minimum}–${op.maximum}%, target ${op.target}%. `:
+          joint?'Daily 50% start and end. ':'Daily empty start and end. '}
+          {op?.carry?'Rolling 48 hours with resets at gaps. ':'No overnight carry. '}
+          {joint&&'Buy and sell averages cover day-ahead trades only. '}Trading fees and liquidity constraints are excluded.</p>
+        {joint&&<ReservePrices info={joint}/>}
         {joint?.sources.map((s,i)=><p key={i} className="sub break-all">{s}</p>)}
         {source.files.map(f=><p className="sub break-all" key={f.market}>{f.filename} · SHA-256 {f.sha256}</p>)}
       </section>
@@ -227,34 +250,42 @@ function Results({good:allGood,study,url,analysis,run,alternative}: StudyProps &
               <h2>Full study · validated prices</h2><MarketPreview study={study} compact={false}/>
             </div>
           </Popover>
-          <ExportPanel {...{view,good,pair,base,joint,coverage:source,url,analysis,tests,active,grain,date:selectedPeriod,metric}}/>
+          <ExportPanel {...{view,good,pair,base,joint,search,prices:study.prices,coverage:source,url,analysis,tests,active,grain,date:selectedPeriod,metric}}/>
         </div>
       </div>}
     </div>
-    {joint&&(view==='Summary'||view==='Detailed totals')&&<JointSummary info={joint} good={good}/>}
-    {joint&&view==='Stress tests'&&<p className="sub">Price shocks affect day-ahead only. Reserve prices and call fractions stay fixed while bids and dispatch are re-optimised.</p>}
-    {section==='Reserves'&&<p className="sub">This separate backtest compares one battery with and without reserves at 50% daily boundaries. To change sizing and investment results, use Edit inputs → Ancillary services.</p>}
-    {section==='Reserves'&&<Reserves sizes={allGood} coverage={source} initial={size.index}
-      result={run.result?.reserve} analysis={analysis}/>}
     {pages[section].length>0&&<div className="flex gap-2 flex-wrap">{pages[section].map(p=>
-      <button key={p} className="size-chip" aria-pressed={p===view} onClick={()=>open(section,p)}>{p}</button>)}</div>}
+      <button key={p} className="size-chip" aria-pressed={p===tabs[section]} onClick={()=>open(section,p)}>{p}</button>)}</div>}
+    {search&&changed&&view!=='Summary'&&<div className="notice">Costs have changed. The sizing grid keeps the original costs. Use Edit inputs to rerun the search.</div>}
+    {view==='Sizing grid'&&search&&<SearchGrid search={search} power={b.maxPowerMW} inspect={i=>{setMonth('');setPair(i);setIncremental(false);open('Dispatch','Schedule');}}/>}
+    {view==='Price patterns'&&<MarketPatterns prices={study.prices} dates={quality.dates} joint={joint}/>}
+    {hasStrategies&&joint&&view==='Strategies'&&<Strategies info={joint} good={good} size={size} carry={!!op?.carry}/>}
+    {joint&&view==='Investment'&&analysis.financial?.reserveCoverage?.adequate===false&&
+      <div role="status" className="notice">Partial reserve data. IRR and payback need at least 99% of eligible blocks for every selected service. Period margins and costs still cover all modelled days.</div>}
+    {joint&&(view==='Revenue by market'||view==='Detailed totals')&&<JointSummary info={joint} good={good}/>}
+    {joint&&view==='Stress tests'&&<p className="sub">Floor, cap and spread tests change day-ahead prices. Fee cuts affect only the named service. Both re-optimise awards and dispatch.</p>}
+    {view==='Reserves'&&<p className="sub">This separate backtest compares one battery with and without reserves at 50% daily boundaries. To change sizing and investment results, use Edit inputs → Ancillary services.</p>}
+    {view==='Reserves'&&<Reserves sizes={allGood} coverage={source} initial={size.index}
+      result={run.result?.reserve} analysis={analysis}/>}
     {view==='Investment'&&<Investment {...{good,url,tests,alternative}} costs={analysis.costs} change={v=>{
       if(!baseCosts)setBaseCosts(analysis.costs);analysis.change(v);
     }} resetBase={baseCosts?()=>{analysis.change(baseCosts);setBaseCosts(undefined);}:undefined}
-      data={analysis.financial} stress={()=>open('Risk & drivers','Stress tests')}/>}
-    {view==='Duration curve'&&<DurationValue good={good} chosen={pair} pick={i=>{setPair(i);setIncremental(false);}} data={analysis.financial} inspect={i=>{setPair(i);setIncremental(false);open('Dispatch','Schedule');}} invest={()=>open('Investment')}/>}
+      data={analysis.financial} stress={()=>open('Investment','Stress tests')}/>}
+    {view==='Duration curve'&&<DurationValue good={good} chosen={pair} pick={i=>{setPair(i);setIncremental(false);}} data={analysis.financial} inspect={i=>{setPair(i);setIncremental(false);open('Dispatch','Schedule');}} invest={()=>open('Investment','Costs & returns')}/>}
     {(external||view==='Annual history')&&<MarketHistory key={view} external={external} series={external?analysis.financial?.markets:analysis.financial?.history}
       benchmark={run.result?.benchmark} start={analysis.benchmark} count={good.length} running={analysis.actions.running} zone={source.desk?.zone??'CZ'}/>}
-    {view==='Stress tests' && <StressTests good={good} url={url} study={study} tests={tests} financial={analysis.financial} actions={analysis.actions}
+    {view==='Stress tests' && <StressTests services={joint?.config.services} good={good} url={url} study={study} tests={tests} financial={analysis.financial} actions={analysis.actions}
       stressDate={stressDate} setStressDate={setStressDate} selected={pair} active={active} focus={focus} n={n} setN={setN} increment={incremental} setIncrement={setIncremental} illustrative={analysis.costs.illustrative}/>}
     {view==='Summary' && <>
-      <div className="row-line"><h2>{base?'Value of extra storage':'Historical performance'}</h2>
-        <span className="sub">{fmt(b.roundtripEfficiency*100)}% efficiency · €{fmt(b.wearCostPerMWh)}/MWh wear · {b.maxCyclesPerDay===null?'No cycle cap':b.maxCyclesPerDay+' cycles/day max'}</span></div>
-      <div className="metrics">{metrics.map(([label,value],i)=><div key={i}><span>{label}</span><strong>{value}</strong></div>)}</div>
+      {base?<><h2>Value of extra storage</h2>
+        <div className="metrics">{metrics.map(([label,value],i)=><div key={i}><span>{label}</span><strong>{value}</strong></div>)}</div></>:
+        <Overview {...{good,size,search,changed}} data={analysis.financial} costs={analysis.costs} filtered={!!month}
+          partial={!!run.result?.cancelled||allGood.length!==run.result?.requested} pick={setPair} grid={()=>open('Sizing','Sizing grid')}/>}
+      {hasStrategies&&<button className="text-action" onClick={()=>open('Markets','Strategies')}>Compare day-ahead and reserve strategies <ArrowRight size={15}/></button>}
       <div className="next-analysis">
-        <button onClick={()=>open('Investment')}><span>Investment</span>
+        <button onClick={()=>open('Investment','Costs & returns')}><span>Investment</span>
           {fin?.net==null?'Test break-even costs':duration(size)+' net '+money(fin.net)+(analysis.costs.illustrative?' · illustrative':'')}<ChevronRight size={16}/></button>
-        <button onClick={()=>{focus(worst?.id??'');setStressDate('');open('Risk & drivers','Stress tests');}}><span>Stress tests</span>
+        <button onClick={()=>{focus(worst?.id??'');setStressDate('');open('Investment','Stress tests');}}><span>Stress tests</span>
           {worst?duration(size)+' worst change '+money(worst.scenarios[pair].wearAdjustedMargin-size.wearAdjustedMargin):'Test revenue resilience'}<ChevronRight size={16}/></button>
       </div>
       <div className="overview-grid">

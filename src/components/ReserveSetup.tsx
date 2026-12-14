@@ -10,7 +10,7 @@ export default function ReserveSetup({ options, change, files, upload, busy, reu
   function toggle(key:Service){
     change({...options,services:services.includes(key)?services.filter(k=>k!==key):[...services,key]});
   }
-  return <fieldset disabled={busy} className="mt-4 border-t pt-4 space-y-3 min-w-0">
+  return <fieldset disabled={busy} className="mb-4 border-b pb-4 space-y-3 min-w-0">
     <legend className="sr-only">Ancillary services</legend>
     <h3 className="font-semibold text-sm">Ancillary services</h3>
     <div className="flex flex-wrap gap-2">
@@ -18,7 +18,7 @@ export default function ReserveSetup({ options, change, files, upload, busy, reu
         <button key={k} className="size-chip" aria-pressed={services.includes(k)} onClick={()=>toggle(k)}>{serviceLabels[k]}</button>)}
     </div>
     {!services.length ? <p className="sub">Optional · Add reserves to day-ahead sizing and investment results.</p> : <>
-      <p className="sub">Co-optimise every size with day-ahead. Whole MW bids, 50% charge at both daily boundaries. Up to 366 calendar days.</p>
+      <p className="sub">Co-optimise every size with day-ahead. Whole MW bids. Up to 366 calendar days.</p>
       <label className="block text-sm">Reserve prices
         <select className="w-full mt-1" value={source} onChange={e=>change({...options,source:e.target.value as ReserveOptions['source'],blockMinutes:240})}>
           <option value="cz">CZ · ČEPS + ENTSO-E</option><option value="csv">Upload CSV</option>
@@ -37,7 +37,7 @@ export default function ReserveSetup({ options, change, files, upload, busy, reu
           {files.length>0&&<p className="sub break-all">{files.map(f=>f.name).join(', ')}</p>}
           <p className="sub">Use offset timestamps, minutes and fees in €/MW/h. {afrr&&calls&&'Include call fractions and energy prices.'} <a className="underline" href="/examples/reserves.csv" download>Download template</a></p>
         </div>}
-      <p className="sub">Reserve coverage is checked when you run. Incomplete blocks disable that service.</p>
+      <p className="sub">Preview prices to check each service before sizing. Incomplete blocks disable that service.</p>
       {issue&&<p role="alert" className="text-sm text-amber-700">{issue}</p>}
     </>}
   </fieldset>;
