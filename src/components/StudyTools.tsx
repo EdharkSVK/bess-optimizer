@@ -87,10 +87,11 @@ export function Heatmap({days,metric,setMetric,timezone}:{days:DayResult[];metri
 }
 
 interface Options {
+  joint?:import('../types').JointInfo;
   view:string;good:Scenario[];pair:number;base?:Scenario;coverage:Coverage;url:string;analysis:ReturnType<typeof useAnalysis>;
   tests:StressCase[];active:string;grain:PeriodGrain;date:string;metric:ProfileMetric;
 }
-export function ExportPanel({view,good,pair,base,coverage,url,analysis,tests,active,grain,date,metric}:Options){
+export function ExportPanel({view,joint,good,pair,base,coverage,url,analysis,tests,active,grain,date,metric}:Options){
   const [loading,set]=useState(false);
   const [error,warn]=useState('');
   const size=good[pair],days=size.daily;
@@ -102,7 +103,7 @@ export function ExportPanel({view,good,pair,base,coverage,url,analysis,tests,act
   const label=base?hours(base)+' → '+hours(size):hours(size);
   const dimensions=(s:Scenario)=>({MW:s.battery.maxPowerMW,MWh:s.battery.capacityMWh,duration:hours(s)});
   function csv(name:string,rows:object[],period=days){
-    const meta={zone,markets:coverage.markets.join('+'),timezone:coverage.timezone,from:period[0].date,to:period.at(-1)!.date,days:period.length};
+    const meta={zone,markets:market?'daa':[...coverage.markets,...(joint?.config.services??[])].join('+'),timezone:coverage.timezone,from:period[0].date,to:period.at(-1)!.date,days:period.length};
     download(['FlexOptima',zone,meta.from,meta.to,name].join('-')+'.csv',Papa.unparse(rows.map(d=>({...meta,...d})),{escapeFormulae:true}));
   }
   const daily=()=>drivers(size,base).map((d,i)=>({...dimensions(size),base_MWh:base?.battery.capacityMWh??null,

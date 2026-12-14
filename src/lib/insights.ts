@@ -1,7 +1,7 @@
 import type { Scenario } from '../types';
 
 export type Daily = Scenario['daily'][number];
-export const legs = ['sales','purchases','negativeBuys','negativeSales','wearCost'] as const;
+export const legs = ['sales','purchases','negativeBuys','negativeSales','upFee','downFee','fcrFee','activationEUR','wearCost'] as const;
 export type Leg = typeof legs[number];
 
 export function drivers(size: Scenario, base?: Scenario) {
@@ -9,10 +9,11 @@ export function drivers(size: Scenario, base?: Scenario) {
   return size.daily.map(row => {
     const other = prior.get(row.date);
     if (base && !other) throw new Error('Compared sizes require the same eligible dates.');
-    const diff = (key: Leg | 'wearAdjustedMargin') => row[key] - (other?.[key] ?? 0);
+    const diff = (key: Leg | 'wearAdjustedMargin') => (row[key] ?? 0) - (other?.[key] ?? 0);
     return {date: row.date, margin: diff('wearAdjustedMargin'), wearCost: -diff('wearCost'),
       sales: diff('sales'), purchases: diff('purchases'), negativeBuys: diff('negativeBuys'),
-      negativeSales: diff('negativeSales')};
+      negativeSales: diff('negativeSales'), upFee:diff('upFee'), downFee:diff('downFee'),
+      fcrFee:diff('fcrFee'), activationEUR:diff('activationEUR')};
   });
 }
 export type Driver = ReturnType<typeof drivers>[number];

@@ -40,6 +40,7 @@ export function scheduleRows(result: OptimizationResult) {
       row[`${m}_sell_to_close_mw`] = t?.sellToCloseMW ?? null;
       row[`${m}_revenue_eur`] = t?.revenue ?? null;
     });
+    if(point.reserve)Object.assign(row,point.reserve);
     return row;
   }));
 }
@@ -47,12 +48,14 @@ export function dailyRows(result: OptimizationResult) {
   const rows: Record<string, string | number | null>[] = result.daily.map(day => ({
     date: day.date, status: 'modelled', reason: '', daa_revenue_eur: day.marketRevenue.daa,
     ida_revenue_eur: day.marketRevenue.ida, idc_revenue_eur: day.marketRevenue.idc,
+    up_fee_eur:day.upFee??null,down_fee_eur:day.downFee??null,fcr_fee_eur:day.fcrFee??null,activation_eur:day.activationEUR??null,
     total_revenue_eur: day.totalRevenue, physical_cycles: day.cycles,
     internal_discharged_mwh: day.internalDischargedMWh, average_cycles_per_modelled_day: day.averageCyclesPerDay,
     wear_cost_eur: day.wearCost, wear_adjusted_margin_eur: day.wearAdjustedMargin,
   }));
   result.coverage.excludedDates.forEach(day => rows.push({ date: day.date, status: 'excluded',
     reason: day.reasons.join('; '), daa_revenue_eur: null, ida_revenue_eur: null,
+    up_fee_eur:null,down_fee_eur:null,fcr_fee_eur:null,activation_eur:null,
     idc_revenue_eur: null, total_revenue_eur: null, physical_cycles: null,
     internal_discharged_mwh: null, average_cycles_per_modelled_day: null,
     wear_cost_eur: null, wear_adjusted_margin_eur: null }));
@@ -68,6 +71,7 @@ export function revenueRows(rows: RevenueBucket[]) {
   return rows.map(row => ({
     period: row.key, label: row.label, modelled_days: row.modelledDays, excluded_days: row.excludedDays,
     calendar_days: row.calendarDays, daa_revenue_eur: row.marketRevenue.daa, ida_revenue_eur: row.marketRevenue.ida,
+    up_fee_eur:row.upFee??null,down_fee_eur:row.downFee??null,fcr_fee_eur:row.fcrFee??null,activation_eur:row.activationEUR??null,
     idc_revenue_eur: row.marketRevenue.idc, total_revenue_eur: row.totalRevenue, physical_cycles: row.cycles,
     internal_discharged_mwh: row.internalDischargedMWh, average_cycles_per_modelled_day: row.averageCyclesPerDay,
     wear_cost_eur: row.wearCost, wear_adjusted_margin_eur: row.wearAdjustedMargin,

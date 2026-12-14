@@ -89,7 +89,7 @@ def register_tests(app, lock, lookup, enqueue, compare):
                 if cancel.is_set():
                     break
                 study, changed = shock.inputs(ctx['study'], batteries)
-                case = dict(cache=app.state.cache, cancel=cancel, details={}, physical=False)
+                case = dict(joint=ctx.get("joint"), cache=app.state.cache, cancel=cancel, details={}, physical=False)
                 def update(u):
                     with lock:
                         row['touched'] = time.monotonic()

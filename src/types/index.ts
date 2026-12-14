@@ -27,13 +27,18 @@ export interface Trade {
   price: number; buyMW: number; sellMW: number;
   buyToCloseMW: number; sellToCloseMW: number; revenue: number;
 }
+export const serviceLabels = {up:'aFRR+',down:'aFRR−',fcr:'FCR'};
+export interface ReserveOptions { source:'cz'|'csv'; services:Service[]; blockMinutes:number; calls:boolean }
+export interface JointInfo { config:ReserveOptions; coverage:Partial<Record<Service,number>>; blocks:number; sources:string[] }
+export interface Settlement {upFee?:number; downFee?:number; fcrFee?:number; activationEUR?:number}
 export interface SchedulePoint {
+  reserve?:Record<string,number|string|null>;
   datetime: string; chargeMW: number; dischargeMW: number;
   socStartMWh: number; socEndMWh: number; revenue: number;
   internalDischargedMWh: number; cycles: number; wearCost: number; wearAdjustedMargin: number;
   trades: Partial<Record<Market, Trade>>;
 }
-export interface DayResult {
+export interface DayResult extends Settlement {
   date: string; marketRevenue: MarketRevenue; totalRevenue: number; cycles: number;
   internalDischargedMWh: number; wearCost: number; wearAdjustedMargin: number; averageCyclesPerDay: number;
   schedule: SchedulePoint[]; dayAheadProductMinutes: number | null;
@@ -62,11 +67,11 @@ export interface Scenario {
   buyPrice: number | null; sellPrice: number | null; perMW: number; perMWh: number;
   delta: number | null; incremental: number | null; addedMWh: number | null;
   daily: (Pick<DayResult, 'date' | 'totalRevenue' | 'wearCost' | 'wearAdjustedMargin' | 'cycles'> &
-    {sales: number; purchases: number; negativeBuys: number; negativeSales: number; buyEUR?:number; buyMWh?:number; sellEUR?:number; sellMWh?:number})[];
+    Settlement & {sales: number; purchases: number; negativeBuys: number; negativeSales: number; buyEUR?:number; buyMWh?:number; sellEUR?:number; sellMWh?:number})[];
 }
 export interface SizingState extends Omit<RunState, 'result'> {
   total: number; completed: number; scenario?: number;
-  result?: { reserve?:ReserveResult; benchmark?:Benchmark; tests?:StressCase[]; cachedDays?:number; scenarios: Scenario[]; cancelled: boolean; requested: number; finished: string };
+  result?: { joint?:JointInfo; reserve?:ReserveResult; benchmark?:Benchmark; tests?:StressCase[]; cachedDays?:number; scenarios: Scenario[]; cancelled: boolean; requested: number; finished: string };
 }
 
 export interface Costs {
@@ -75,6 +80,7 @@ export interface Costs {
   life:number|null; discount:number|null; availability:number|null; realisation:number|null; illustrative:boolean;
 }
 export interface EconomicRow {
+  irrPercent:number|null; paybackYears:number|null;
   maxAdded:number|null;
   index:number; kWh:number; operating:number; capex:number|null; annual:number|null; capitalCharge:number|null;
   fixed:number|null; net:number|null; maxCapex:number|null; maxUnit:number|null;

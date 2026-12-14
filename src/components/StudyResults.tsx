@@ -11,6 +11,10 @@ import type { Market, OptimizationResult, Scenario } from '../types';
 const labels: Record<Market, string> = { daa: 'Day-ahead auction', ida: 'Intraday auction', idc: 'Intraday continuous (ID1)' };
 const colors: Record<Market, string> = { daa: '#155cb4', ida: '#147c77', idc: '#a16116' };
 const revenueLabels: Record<Market, string> = { daa: 'DAA', ida: 'IDA', idc: 'ID' };
+const reserveLines = [
+  ['upFee','aFRR+ fees','#16896a'], ['downFee','aFRR− fees','#cb8520'],
+  ['fcrFee','FCR fees','#8756ba'], ['activationEUR','Activation','#c55555']
+] as const;
 const panel = 'bg-white/5 border border-white/10 rounded-xl p-5';
 const selectClass = 'min-w-0 rounded-md border border-white/15 bg-slate-950 px-2.5 py-2 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500';
 const money = (value: number | null) => value === null ? 'Not supplied' : new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 2 }).format(value);
@@ -26,6 +30,7 @@ function OverviewTooltip({ active, label, rows }: { active?: boolean; label?: st
     <p className="font-medium text-slate-100 mb-2">{row.label}</p>
     {row.modelledDays ? <>
       {markets.filter(m => row.marketRevenue[m] !== null).map(m => <p key={m} style={{ color: colors[m] }}>{revenueLabels[m]}: {money(row.marketRevenue[m])}</p>)}
+      {reserveLines.map(([key,name,color])=>row[key]!=null&&<p key={key} style={{color}}>{name} · {money(row[key])}</p>)}
       <p>Gross margin: {money(row.totalRevenue)}</p><p className="text-amber-300">Wear: {money(row.wearCost)}</p>
       <p className="text-emerald-300">Wear-adjusted margin: {money(row.wearAdjustedMargin)}</p>
       <p className="text-violet-300 mt-1">Total cycles: {nullableNumber(row.cycles)}</p>
@@ -49,6 +54,7 @@ function DayComparison({pair,day}: {pair:Scenario[];day:string}) {
     ['Buys below €0', a.negativeBuys,b.negativeBuys],
     ['Other purchases', a.purchases,b.purchases],
     ['Sales', a.sales+a.negativeSales, b.sales+b.negativeSales],
+    ...(a.upFee==null?[]:reserveLines.map(([key,name])=>[name,a[key]??0,b[key]??0] as const)),
     ['Wear allowance', -a.wearCost,-b.wearCost],
     ['Margin', a.wearAdjustedMargin,b.wearAdjustedMargin],
   ] as const;
@@ -70,6 +76,7 @@ export interface ViewPeriod {
 }
 export default function StudyResults({ result, month, dispatch, pair, selectedPeriod,setSelectedPeriod,detailGrain,setDetailGrain }: ViewPeriod & { result: OptimizationResult; dispatch: boolean; pair: Scenario[] }) {
   const [revenueGrain, setRevenueGrain] = useState<PeriodGrain>(month.length===7?'day':'month');
+  const joint=!!result.daily[0]?.schedule[0]?.reserve;
   const syncId = useId();
   const filter=useMemo(()=>month?{year:month.slice(0,4),month:month.slice(5)||'all'}:allDates,[month]);
   const filtered = useMemo(() => filterResult(result, filter), [result, filter]);
@@ -125,16 +132,18 @@ export default function StudyResults({ result, month, dispatch, pair, selectedPe
         </div>
       </div>
       {hasData ? <>
-        <div aria-label="Revenue market legend" className="flex flex-wrap gap-4 text-xs mb-3">{markets.filter(m => result.coverage.markets.includes(m)).map(m => <span key={m} style={{ color: colors[m] }} title={labels[m]}>● {revenueLabels[m]}</span>)}</div>
+        <div aria-label="Revenue market legend" className="flex flex-wrap gap-4 text-xs mb-3">{markets.filter(m => result.coverage.markets.includes(m)).map(m => <span key={m} style={{ color: colors[m] }} title={labels[m]}>● {revenueLabels[m]}</span>)}
+          {joint&&reserveLines.map(([key,name,color])=><span key={key} style={{color}}>● {name}</span>)}</div>
         <div className="h-56" data-testid="revenue-chart"><ResponsiveContainer><BarChart key={`${suffix}-${revenueGrain}`} stackOffset="sign" syncId={`${syncId}-overview`} syncMethod="value" data={revenues} margin={{ top: 5, right: 45, bottom: 5, left: 5 }}><CartesianGrid stroke="#dfE7ee" vertical={false} />
           <XAxis dataKey="key" interval="preserveStartEnd" minTickGap={45} tick={tickStyle} tickFormatter={key => revenues.find(r => r.key === key)?.tick ?? key} />
           <YAxis tick={tickStyle} width={50} tickFormatter={value => number(Number(value))} />
           <Tooltip cursor={{ fill: '#ffffff08' }} content={({ active, label }) => <OverviewTooltip active={active} label={label} rows={revenues} />} />
           <ReferenceLine y={0} stroke="#64748b" />
           {markets.filter(m => result.coverage.markets.includes(m)).map(m => <Bar key={m} dataKey={`marketRevenue.${m}`} name={`${revenueLabels[m]} (EUR)`} stackId="market-revenue" fill={colors[m]} isAnimationActive={false} />)}
+          {joint&&reserveLines.map(([key,name,color])=><Bar key={key} dataKey={key} name={name} stackId="market-revenue" fill={color} isAnimationActive={false}/>)}
         </BarChart></ResponsiveContainer></div>
         <details className="mt-3 text-xs text-slate-400"><summary className="cursor-pointer hover:text-slate-200">View {revenueGrain === 'day' ? 'daily' : revenueGrain === 'week' ? 'weekly' : revenueGrain === 'month' ? 'monthly' : 'yearly'} revenue, wear & cycle totals</summary>
-          <div className="overflow-x-auto max-h-72 mt-3 rounded-md border border-white/10"><table className="w-full whitespace-nowrap text-right"><thead className="sticky top-0 bg-slate-900 text-slate-300"><tr>{['Period', ...result.coverage.markets.map(m=>revenueLabels[m]+' (EUR)'), 'Gross (EUR)', 'Wear (EUR)', 'Wear-adjusted (EUR)', 'Total cycles', 'Avg cycles / day', 'Modelled days'].map(label => <th key={label} className="px-3 py-2 font-medium first:text-left">{label}</th>)}</tr></thead><tbody>{revenues.map(row => <tr key={row.key} className="border-t border-white/5"><td className="px-3 py-2 text-left">{row.label}</td>{result.coverage.markets.map(m => <td key={m} className="px-3 py-2">{row.modelledDays ? money(row.marketRevenue[m]) : '—'}</td>)}{[row.totalRevenue, row.wearCost, row.wearAdjustedMargin].map((value, i) => <td key={i} className="px-3 py-2">{value === null ? '—' : money(value)}</td>)}<td className="px-3 py-2 text-violet-300">{nullableNumber(row.cycles)}</td><td className="px-3 py-2 text-sky-300">{nullableNumber(row.averageCyclesPerDay)}</td><td className="px-3 py-2">{row.modelledDays} / {row.calendarDays}</td></tr>)}</tbody></table></div>
+          <div className="overflow-x-auto max-h-72 mt-3 rounded-md border border-white/10"><table className="w-full whitespace-nowrap text-right"><thead className="sticky top-0 bg-slate-900 text-slate-300"><tr>{['Period', ...result.coverage.markets.map(m=>revenueLabels[m]+' (EUR)'), ...(joint?reserveLines.map(([,name])=>name+' (EUR)'):[]), 'Gross (EUR)', 'Wear (EUR)', 'Wear-adjusted (EUR)', 'Total cycles', 'Avg cycles / day', 'Modelled days'].map(label => <th key={label} className="px-3 py-2 font-medium first:text-left">{label}</th>)}</tr></thead><tbody>{revenues.map(row => <tr key={row.key} className="border-t border-white/5"><td className="px-3 py-2 text-left">{row.label}</td>{result.coverage.markets.map(m => <td key={m} className="px-3 py-2">{row.modelledDays ? money(row.marketRevenue[m]) : '—'}</td>)}{joint&&reserveLines.map(([key])=><td key={key} className="px-3 py-2">{money(row[key]??null)}</td>)}{[row.totalRevenue, row.wearCost, row.wearAdjustedMargin].map((value, i) => <td key={i} className="px-3 py-2">{value === null ? '—' : money(value)}</td>)}<td className="px-3 py-2 text-violet-300">{nullableNumber(row.cycles)}</td><td className="px-3 py-2 text-sky-300">{nullableNumber(row.averageCyclesPerDay)}</td><td className="px-3 py-2">{row.modelledDays} / {row.calendarDays}</td></tr>)}</tbody></table></div>
         </details>
       </> : <p className="py-12 text-center text-sm text-slate-400" role="status">No modelled days in this period. Choose another month/year or reset the filters.</p>}
     </section>
@@ -181,9 +190,18 @@ export default function StudyResults({ result, month, dispatch, pair, selectedPe
         <div className="h-36"><ResponsiveContainer><BarChart syncId={`${syncId}-delivery`} syncMethod="value" data={detail.rows} stackOffset="sign"><CartesianGrid stroke="#dfE7ee" vertical={false} /><XAxis dataKey="key" interval="preserveStartEnd" minTickGap={55} tick={tickStyle} tickFormatter={key => detail.rows.find(r => r.key === key)?.tick ?? key} /><YAxis tick={tickStyle} width={60} /><Tooltip contentStyle={tooltipStyle} labelFormatter={key => detail.rows.find(r => r.key === key)?.label ?? key} formatter={value => typeof value === 'number' ? number(value) : String(value)} /><Bar dataKey="charge" stackId="power" name={`Charge (${detail.powerUnit})`} fill="#3375bb" isAnimationActive={false} /><Bar dataKey="discharge" stackId="power" name={`Discharge (${detail.powerUnit})`} fill="#16867f" isAnimationActive={false} /></BarChart></ResponsiveContainer></div>
         <p className="text-sm text-slate-400 mt-5 mb-2">State of charge · MWh{detailGrain === 'day' ? ' (all 97 boundaries)' : ` (${detailGrain === 'week' ? 'hourly' : 'daily'} minimum–maximum)`}</p>
         <div className="h-36"><ResponsiveContainer><ComposedChart syncId={`${syncId}-delivery`} syncMethod="value" data={detail.socRows}><CartesianGrid stroke="#dfE7ee" vertical={false} /><XAxis dataKey="key" interval="preserveStartEnd" minTickGap={55} tick={tickStyle} tickFormatter={key => detail.socRows.find(r => r.key === key)?.tick ?? key} /><YAxis domain={[0, result.metadata.battery.capacityMWh]} tick={tickStyle} width={60} /><Tooltip contentStyle={tooltipStyle} labelFormatter={key => detail.socRows.find(r => r.key === key)?.label ?? key} formatter={value => Array.isArray(value) ? `${number(Number(value[0]))}–${number(Number(value[1]))}` : typeof value === 'number' ? number(value) : String(value)} /><Area dataKey={detailGrain === 'day' ? 'soc' : 'socRange'} name={detailGrain === 'day' ? 'SOC (MWh)' : 'SOC range (MWh)'} type="linear" fill="#57b3d940" stroke="#002c5f" strokeWidth={2} dot={detailGrain === 'day' ? false : { r: 2, strokeWidth: 0 }} connectNulls={false} isAnimationActive={false} /></ComposedChart></ResponsiveContainer></div>
+        {joint&&detailGrain==='day'&&<div className="mt-4">
+          <h3 className="text-sm">Reserve commitments · MW</h3>
+          <div className="h-40"><ResponsiveContainer><ComposedChart data={detailDays[0]?.schedule}>
+            <XAxis dataKey="datetime" tickFormatter={v=>String(v).slice(11,16)} minTickGap={55} tick={tickStyle}/>
+            <YAxis width={60} tick={tickStyle}/><Tooltip contentStyle={tooltipStyle}/>
+            {(['up','down','fcr'] as const).map((k,i)=><Line key={k} type="stepAfter" dataKey={'reserve.'+k+'MW'} stroke={reserveLines[i][2]} name={reserveLines[i][1].split(' ')[0]} dot={false} isAnimationActive={false}/>)}
+          </ComposedChart></ResponsiveContainer></div>
+        </div>}
+        {joint&&<p className="sub">Trade cash flows cover day-ahead only. Physical dispatch includes activation.</p>}
         <TradeCashflowChart rows={cashflows} enabledMarkets={result.coverage.markets} syncId={`${syncId}-delivery`} colors={colors} labels={revenueLabels} />
       </> : <p className="py-10 text-center text-sm text-slate-400">No delivery detail available for this period.</p>}
     </section>}
-    <details className={`${panel} text-xs text-slate-400`}><summary className="cursor-pointer text-slate-200">Model assumptions & provenance</summary><div className="mt-3 space-y-2"><p>Wrapper {result.metadata.wrapperVersion} · GLPK {result.metadata.solver.version} · all stages optimal</p><p>Adapted FlexPower model: physical direction enforced at every efficiency; no offsetting buys and sells within one market stage. {result.metadata.adaptations.efficiency && 'Physical losses and internal energy throughput. '}{result.metadata.adaptations.quarterHourlyDayAhead && '15-minute day-ahead products.'}</p><ul className="list-disc pl-4 space-y-1">{result.metadata.assumptions.map(a => <li key={a}>{a}</li>)}</ul><p>Gross margin is sales minus purchases. Wear-adjusted margin deducts the economic wear allowance once, before fees and other costs. Reconcile this allowance with replacement and augmentation costs in the project financial model to avoid double counting. Later market prices do not enter earlier stages.</p><p className="break-all">Upstream SHA-256: {result.metadata.sha256}</p></div></details>
+    <details className={`${panel} text-xs text-slate-400`}><summary className="cursor-pointer text-slate-200">Model assumptions & provenance</summary><div className="mt-3 space-y-2"><p>Wrapper {result.metadata.wrapperVersion} · {result.metadata.solver.name} {result.metadata.solver.version}</p>{!joint&&<p>Adapted FlexPower model: physical direction enforced at every efficiency; no offsetting buys and sells within one market stage. {result.metadata.adaptations.efficiency && 'Physical losses and internal energy throughput. '}{result.metadata.adaptations.quarterHourlyDayAhead && '15-minute day-ahead products.'}</p>}<ul className="list-disc pl-4 space-y-1">{result.metadata.assumptions.map(a => <li key={a}>{a}</li>)}</ul>{!joint&&<p>Gross margin is sales minus purchases. Wear-adjusted margin deducts the economic wear allowance once, before fees and other costs. Reconcile this allowance with replacement and augmentation costs in the project financial model to avoid double counting. Later market prices do not enter earlier stages.</p>}<p className="break-all">Model SHA-256: {result.metadata.sha256}</p></div></details>
   </>;
 }

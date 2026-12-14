@@ -71,11 +71,15 @@ def register_library(app, lock, studies, runs, cleanup, lookup):
         with lock:
             result = row["result"]
             cases = dict(ctx.get("testDetails", {}))
-        snapshot = dict(schema=1, study=asdict(study), result=result, costs=costs.model_dump(),
+        snapshot = dict(schema=1, joint=ctx.get("joint"), study=asdict(study), result=result, costs=costs.model_dump(),
                         batteries=[b.model_dump() for b in ctx["batteries"]],
                         originalRun=ctx.get("originalRun", run_id))
+        markets = list(coverage["markets"])
+        if result.get("joint"):
+            labels = {"up":"aFRR+", "down":"aFRR−", "fcr":"FCR"}
+            markets.extend(labels[k] for k in result["joint"]["config"]["services"])
         summary = dict(source=coverage.get("desk", {}).get("zone", "CSV"),
-                       markets=coverage["markets"], start=dates[0], end=dates[-1],
+                       markets=markets, start=dates[0], end=dates[-1],
                        days=len(study.days), sizes=len(ctx["details"]),
                        power=ctx["batteries"][0].maxPowerMW, requested=len(ctx["batteries"]))
         packed = gzip.compress(json.dumps(snapshot, allow_nan=False).encode(), 1)
@@ -112,7 +116,7 @@ def register_library(app, lock, studies, runs, cleanup, lookup):
         study = Study(source["id"], source["timezone"], days, source["preview"])
         batteries = [Battery(**battery) for battery in doc["batteries"]]
         costs = Costs(**doc.get("costs", {}))
-        context = dict(study=study, details=details, costs=costs, testDetails=cases, batteries=batteries, cancel=Event(),
+        context = dict(joint=doc.get("joint"), study=study, details=details, costs=costs, testDetails=cases, batteries=batteries, cancel=Event(),
                        originalRun=doc["originalRun"])
         run_id = str(uuid4())
         total = len(days) * len(batteries)

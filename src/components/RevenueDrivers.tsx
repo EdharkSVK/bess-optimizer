@@ -4,13 +4,14 @@ import { legs, statistics } from '../lib/insights';
 import type { Driver } from '../lib/insights';
 import { euro, compact, dateLabel, percent, chartTick, tip } from '../lib/format';
 
-const labels = {sales:'Sales', purchases:'Purchases', negativeBuys:'Buys below €0', negativeSales:'Sales below €0', wearCost:'Wear allowance'};
+const labels = {sales:'Sales', purchases:'Purchases', negativeBuys:'Buys below €0', negativeSales:'Sales below €0', upFee:'aFRR+ fees', downFee:'aFRR− fees', fcrFee:'FCR fees', activationEUR:'Activation', wearCost:'Wear allowance'};
 
 function Waterfall({ rows }: { rows: Driver[] }) {
-  const amounts = legs.map(key => rows.reduce((a,d) => a+d[key],0));
+  const visible=legs.filter(key=>!['upFee','downFee','fcrFee','activationEUR'].includes(key)||rows.some(d=>d[key]!==0));
+  const amounts = visible.map(key => rows.reduce((a,d) => a+d[key],0));
   const subtotal = (n:number) => amounts.slice(0,n).reduce((a,v)=>a+v,0);
-  const total = subtotal(legs.length);
-  const data = legs.map((key,i) => {
+  const total = subtotal(visible.length);
+  const data = visible.map((key,i) => {
     const value = amounts[i];
     const start = subtotal(i);
     const end = start+value;
@@ -20,7 +21,7 @@ function Waterfall({ rows }: { rows: Driver[] }) {
   return <section className="size-panel">
     <h2>Trading cash flows</h2>
     <p className="sub">Signed contributions to margin · EUR</p>
-    <ResponsiveContainer width="100%" height={253}>
+    <ResponsiveContainer width="100%" height={Math.max(253,data.length*34)}>
       <BarChart data={data} layout="vertical" margin={{right:12,top:15,bottom:3}}>
         <CartesianGrid horizontal={false} stroke="#e1e9f1"/>
         <YAxis dataKey="label" type="category" width={104} tick={chartTick} axisLine={false} tickLine={false}/>
@@ -28,7 +29,7 @@ function Waterfall({ rows }: { rows: Driver[] }) {
         <ReferenceLine x={0} stroke="#96aabc"/>
         <Tooltip cursor={{fill:'#edf4fa'}} contentStyle={tip} formatter={(_,__,item) => [euro(item.payload.value),'Contribution']}/>
         <Bar dataKey="range" isAnimationActive={false} maxBarSize={24}>
-          {data.map((d,i) => <Cell key={d.label} fill={i===5?'#002c5f':d.value<0?'#ab532f':'#168edd'}/>)}
+          {data.map((d,i) => <Cell key={d.label} fill={i===visible.length?'#002c5f':d.value<0?'#ab532f':'#168edd'}/>)}
         </Bar>
       </BarChart>
     </ResponsiveContainer>

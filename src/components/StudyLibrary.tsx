@@ -7,7 +7,7 @@ interface Item {
   id:string; name:string; source:string; start:string; end:string; days:number;
   sizes:number; requested:number; power:number; markets:string[]; saved:string;
 }
-export interface Snapshot { costs?:Costs; name:string; run:SizingState; study:StudyPreview; batteries:BessParameters[] }
+export interface Snapshot { options?:import('../types').ReserveOptions; costs?:Costs; name:string; run:SizingState; study:StudyPreview; batteries:BessParameters[] }
 
 export default function StudyLibrary({runId, name, onOpen, onSave, disabled, costs, canSave, saveRef, allowOpen}: {
   saveRef:Ref<(alternative?:Costs)=>void>;allowOpen:()=>boolean;runId?:string; costs:Costs; canSave:boolean; name:string; onOpen:(s:Snapshot)=>void; onSave:(s:string)=>void; disabled:boolean;

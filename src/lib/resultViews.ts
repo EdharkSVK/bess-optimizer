@@ -1,4 +1,4 @@
-import type { Coverage, DayResult, Market, MarketRevenue, OptimizationResult } from '../types';
+import type { Settlement, Coverage, DayResult, Market, MarketRevenue, OptimizationResult } from '../types';
 
 export type PeriodGrain = 'day' | 'week' | 'month' | 'year';
 export interface DateFilter { year: string; month: string; startDate?: string; endDate?: string }
@@ -86,7 +86,7 @@ export function filterResult(result: OptimizationResult, filter: DateFilter): Op
       modelledDays: daily.length, excludedDays: excludedDates.length, canRun: daily.length > 0 } };
 }
 
-export interface RevenueBucket {
+export interface RevenueBucket extends Settlement {
   key: string; date: string; label: string; tick: string; calendarDays: number;
   modelledDays: number; excludedDays: number; totalRevenue: number | null;
   marketRevenue: MarketRevenue; cycles: number | null;
@@ -116,6 +116,9 @@ export function revenueBuckets(result: OptimizationResult, grain: PeriodGrain): 
   for (const day of result.daily) {
     const bucket = get(day.date);
     bucket.modelledDays++;
+    for(const k of ['upFee','downFee','fcrFee','activationEUR'] as const){
+      if(day[k]!=null)bucket[k]=(bucket[k]??0)+day[k];
+    }
     bucket.totalRevenue = (bucket.totalRevenue ?? 0) + day.totalRevenue;
     bucket.cycles = (bucket.cycles ?? 0) + day.cycles;
     bucket.averageCyclesPerDay = bucket.cycles / bucket.modelledDays;

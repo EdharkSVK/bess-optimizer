@@ -48,14 +48,20 @@ def workbook(run_id, context, result, costs=None):
     annual = sheet("04_Annual", period_headers)
     monthly = sheet("05_Monthly", period_headers)
     daily = sheet("06_Daily", period_headers)
+    joint = result.get("joint")
+    reserve_fields = (["scheduledMW", "actualMW", "upMW", "downMW", "fcrMW", "upRate", "downRate",
+                       "fcrRate", "upFee", "downFee", "fcrFee", "upFraction", "downFraction", "upPrice",
+                       "downPrice", "upMWh", "downMWh", "activationEUR", "upProcuredMW", "downProcuredMW",
+                       "fcrProcuredMW"] if joint else [])
+    fee_fields = ["upFee", "downFee", "fcrFee", "activationEUR"] if joint else []
     dispatch = sheet("07_Dispatch", ["Duration (h)", "Delivery start", "Charge MW", "Discharge MW", "Start SOC MWh",
-                      "End SOC MWh", "Gross EUR", "Wear EUR", "Margin EUR", "Cycles", "DAA EUR", "IDA EUR", "IDC EUR"], [16, 30])
+                      "End SOC MWh", "Gross EUR", "Wear EUR", "Margin EUR", "Cycles", "DAA EUR", "IDA EUR", "IDC EUR", *reserve_fields], [16, 30])
     prices = sheet("08_Prices", ["Market", "Delivery start", "Product minutes", "EUR/MWh"], [16, 30, 20, 17])
     coverage = sheet("09_Coverage", ["Day", "Eligibility", "Reason"], [16, 20, 110])
     issues = sheet("10_Validation", ["Market", "File", "Date", "Row", "Code", "Issue", "Missing starts"], [12, 38, 16, 12, 26, 75, 75])
     audit = sheet("11_Audit", ["Item", "Value"], [35, 100])
     drivers = sheet("12_Revenue_drivers", ["Duration (h)", "Delivery date", "Sales EUR", "Purchases EUR",
-        "Negative price buys EUR", "Negative price sales EUR", "Wear EUR", "Margin EUR", "Added margin EUR"])
+        "Negative price buys EUR", "Negative price sales EUR", "Wear EUR", "Margin EUR", "Added margin EUR", *fee_fields])
     concentration = sheet("13_Incremental_value", ["From hours", "To hours", "Added margin EUR",
         "Top 10 days EUR", "April to September EUR", "Best day", "Best day EUR", "Days below EUR 0.005"])
     previous = None
@@ -65,8 +71,8 @@ def workbook(run_id, context, result, costs=None):
         ("Modelled days", len(study.days)), ("Excluded days", preview["excludedDays"]),
         ("Outcome", "Cancelled · completed scenarios only" if result["cancelled"] else "See Assumptions for scenario status"),
         ("Interpretation", "Perfect foresight within each stage. Historical potential only. No forecast or execution guarantee."),
-        ("Operations", "Sizing starts and ends each day empty. No overnight carry. Fixed 96 quarters per modelled day."),
-        ("Margin", "Trading gross less wear on internal discharge. Excludes fees, other costs and unmodelled markets."),
+        ("Operations", "Day-ahead and reserves co-optimised. Daily start and end charge 50%. Whole MW bids." if joint else "Sizing starts and ends each day empty. No overnight carry. Fixed 96 quarters per modelled day."),
+        ("Margin", "Day-ahead plus capacity fees and activation less wear on actual discharge." if joint else "Trading gross less wear on internal discharge. Excludes fees, other costs and unmodelled markets."),
         ("Buy and sell", "Volume-weighted trade prices including financial closures. Blank when no volume."),
         ("Periods", "Only eligible days. Partial years and months are not annualized. Exclusions are never replaced with zero."),
         ("Comparison", "Incremental margin relative to the preceding successful size at the same grid power."),
@@ -78,6 +84,12 @@ def workbook(run_id, context, result, costs=None):
     for k, v in {"Run": context.get("originalRun", run_id), "Study": study.id, "Completed UTC": result["finished"],
                  "DA product": preview["dayAheadProduct"], **desk}.items():
         append(audit, k, str(v))
+    if joint:
+        append(readme, "Reserve sizing", str(joint["config"]))
+        append(readme, "Eligible blocks", f'{joint["coverage"]} out of {joint["blocks"]} per service. Missing blocks disable that service.')
+        append(readme, "Reserve dispatch", "Rates EUR/MW/h, fees EUR, activation prices EUR/MWh. Buy and sell averages cover day-ahead only.")
+        for source in joint["sources"]:
+            append(audit, "Reserve input", source)
     for file in preview["files"]:
         append(audit, file["filename"], file["sha256"])
     excluded = {r["date"]: r["reasons"] for r in preview["excludedDates"]}
@@ -112,7 +124,7 @@ def workbook(run_id, context, result, costs=None):
             if previous:
                 changes[d["date"]] = d["wearAdjustedMargin"] - previous[d["date"]]
             append(drivers, hours, d["date"], d["sales"], d["purchases"], d["negativeBuys"],
-                   d["negativeSales"], -d["wearCost"], d["wearAdjustedMargin"], changes.get(d["date"]))
+                   d["negativeSales"], -d["wearCost"], d["wearAdjustedMargin"], changes.get(d["date"]), *(d[k] for k in fee_fields))
         if previous:
             best = max(changes, key=changes.get)
             append(concentration, previous_hours, hours, s["delta"], sum(sorted(changes.values(), reverse=True)[:10]),
@@ -131,7 +143,8 @@ def workbook(run_id, context, result, costs=None):
                 append(dispatch, hours, row["datetime"], row["chargeMW"], row["dischargeMW"],
                        row["socStartMWh"], row["socEndMWh"], row["revenue"], row["wearCost"],
                        row["wearAdjustedMargin"], row["cycles"],
-                       *(row["trades"].get(m, {}).get("revenue") for m in ("daa", "ida", "idc")))
+                       *(row["trades"].get(m, {}).get("revenue") for m in ("daa", "ida", "idc")),
+                       *(row["reserve"][k] for k in reserve_fields))
         del detail
     costs = costs or Costs()
     analysis = evaluate(result, costs, zone=desk.get("zone","CSV")) if any("error" not in s for s in result["scenarios"]) else None
@@ -148,15 +161,16 @@ def workbook(run_id, context, result, costs=None):
             ("Eligible years", analysis["base"]["years"]),
             ("Basis", "Annual charges prorated by eligible days in each calendar year. No extrapolation."),
             ("Operating", "Availability × (gross × realisation less wear). No dispatch change for cost edits."),
-            ("Stress", "Each case independently reoptimised. Price shocks apply to all markets separately."),
+            ("Stress", "Price shocks affect day-ahead only. Frozen reserve inputs. Awards reoptimised." if joint else "Each case independently reoptimised. Price shocks apply to all markets separately."),
             ("Spread", "Compress each product price toward its own market daily mean by the stated percent."),
             ("Break-even", "Negative headroom means the remaining charges already exceed available margin."),
+            ("Returns", "IRR and simple payback repeat mean annual operating less fixed costs over project life. Whole years with at least 99% coverage. No terminal value."),
             ("Scope", "Historical screening. Blank values need inputs or lack a defined ratio. No replacement costs included."),
         ]:
             append(inputs, k, v)
         economics = sheet("15_Economics", ["Case", "Duration h", "Operating EUR", "CAPEX EUR", "Capital EUR/year",
             "Period capital EUR", "Period OPEX EUR", "Period net EUR", "Net change EUR", "Max CAPEX EUR",
-            "Max energy EUR/kWh", "Min realisation %", "Max added EUR/kWh", "Max premium EUR"], [34])
+            "Max energy EUR/kWh", "Min realisation %", "Max added EUR/kWh", "Max premium EUR", "IRR %", "Simple payback years"], [34])
         tests = sheet("16_Stress_tests", ["Case", "Duration h", "Gross EUR", "Wear EUR", "Margin EUR",
             "Change vs base EUR", "Cycles", "Added margin EUR", "Completed UTC", "Period net EUR", "Best size after costs"], [34, 17, 17, 17, 17, 22, 17, 20, 32])
         risk = sheet("17_Concentration", ["Duration h", "Basis", "Days removed", "Removed EUR", "Remaining EUR",
@@ -174,7 +188,8 @@ def workbook(run_id, context, result, costs=None):
             for base, s, r in zip(good, [x for x in case["scenarios"] if not x.get("error")], values["rows"]):
                 h = s["battery"]["capacityMWh"]/s["battery"]["maxPowerMW"]
                 append(economics, label, h, *(r[k] for k in ("operating","capex","annual","capitalCharge","fixed",
-                       "net","change","maxCapex","maxUnit","required","extra")), r["maxAdded"] if r["extra"] is not None else None)
+                       "net","change","maxCapex","maxUnit","required","extra")), r["maxAdded"] if r["extra"] is not None else None,
+                       r["irrPercent"], r["paybackYears"])
                 append(tests, label, h, s["totalRevenue"], s["wearCost"], s["wearAdjustedMargin"],
                        s["wearAdjustedMargin"]-base["wearAdjustedMargin"], s["cycles"], s["delta"], case["finished"], r["net"], leader)
         matrix = sheet("18_Sensitivity", ["Energy EUR/kWh", "Realisation %", "Leading size",

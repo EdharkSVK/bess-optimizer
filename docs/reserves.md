@@ -1,6 +1,14 @@
 # Historical reserve backtests
 
-Use a standalone day-ahead study of at least 1 MW. Choose one battery and up to 366 calendar days within the study. A good first check is a month, first with aFRR+ and aFRR− capacity only, then with calls, then optionally FCR. Use **Save copy** between runs. The latest successful result includes the effective quarter-hour inputs, assumptions, source hashes and dispatch. A failed or cancelled run leaves the previous result intact. The original sizing and investment tabs continue to use their existing price-only results.
+## Include reserves in sizing
+
+Under **Market prices → Ancillary services**, select one or more services. Supply day-ahead prices without intraday files. All sizes use the same effective reserve data, spanning up to 366 calendar days. Capacity only is the default. Enable aFRR activation to include calls. The price preview covers energy markets. The run checks reserve coverage and rejects any selected service without a complete block. Other missing blocks leave the service unavailable while day-ahead trading continues.
+
+Each size maximises combined settlement after physical wear. Day-ahead buy and sell averages exclude activation. Summary shows the breakdown, Dispatch includes awards, and workbook sheets 07 and 12 carry the interval and daily components. Stress tests hold fees and call inputs fixed while re-solving bids and trades. Saved studies retain effective reserve inputs for identical settings. Select Replace inputs to refresh them. Changing the reserve settings requires fresh data.
+
+## Separate matched backtest
+
+Use a standalone day-ahead study of at least 1 MW. Choose one battery and up to 366 calendar days within the study. A good first check is a month, first with aFRR+ and aFRR− capacity only, then with calls, then optionally FCR. Use **Save copy** between runs. The latest successful result includes the effective quarter-hour inputs, assumptions, source hashes and dispatch. A failed or cancelled run leaves the previous result intact. The separate backtest leaves the main sizing and investment results unchanged.
 
 ## Czech public data
 
@@ -30,7 +38,7 @@ The mixed-integer solver maximises day-ahead and activation settlement plus avai
 
 Each product may sell from zero to battery power in whole MW. Scheduled export plus upward aFRR plus FCR cannot exceed discharge power. Scheduled import plus downward aFRR plus FCR cannot exceed charge power. FCR locks both directions and is paid once. Actual net export equals scheduled export plus upward calls less downward calls. Only actual net power changes stored energy, with symmetric square-root efficiency, no simultaneous physical charge and discharge, and the study's daily cycle limits. Each day's start and end are 50% full. Each quarter starts and ends with energy and empty space for 30 minutes of the respective aFRR award plus 20 minutes of FCR, adjusted for efficiency.
 
-The matched baseline uses the same dates, 50% boundaries, efficiency, wear, cycles and day-ahead product. The main standalone solver uses empty daily boundaries and may include intraday trades. Use the matched baseline for incremental value.
+The matched baseline uses the same dates, 50% boundaries, efficiency, wear, cycles and day-ahead product. Energy-only sizing uses empty daily boundaries and may include intraday trades. Use the matched baseline for incremental value.
 
 1. A is the optimum day-ahead margin after wear with no reserve participation.
 2. B is the optimum combined margin including reserve fees and calls.

@@ -32,7 +32,9 @@ For Czech public data, include the existing Market Desk environment file at laun
 docker compose --env-file ../config/.env -f compose.yaml -f compose.market.yaml up -d --build --wait
 ```
 
-Open a completed standalone day-ahead study, select **Reserves**, choose a size, dates and products and click **Run reserve backtest**. See [reserve inputs, assumptions and accounting](docs/reserves.md). Save a copy to retain the latest successful run. Full study Excel includes reserve results on sheets 24 to 26.
+In standalone **Market prices → Ancillary services**, select aFRR+, aFRR− or FCR with day-ahead prices. Choose Czech public data or attach reserve CSV files, then run the comparison. Each duration gets its own joint dispatch. **Summary** shows fees, signed activation, day-ahead settlement and wear by size. Investment and stress tests use the same combined results. **Investment → Parametric CAPEX** shows illustrative project IRR and simple payback for whole-year samples with at least 99% day coverage, repeating average annual operating contribution less fixed costs over the project life without terminal value.
+
+For a separate matched comparison, open a completed standalone day-ahead study, select **Reserves**, choose a size, dates and products and click **Run reserve backtest**. See [reserve inputs, assumptions and accounting](docs/reserves.md). Save a copy to retain the latest successful run. Full study Excel includes reserve results on sheets 24 to 26.
 
 ### Compare battery durations
 

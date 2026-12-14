@@ -116,20 +116,22 @@ def solve(b, market, data, step, mode="joint", fixed=None):
                 schedule=x[da].tolist(),soc=x[soc].tolist())
 
 
-def backtest_day(b, market, data, block_minutes, midnight):
+def backtest_day(b, market, data, block_minutes, midnight, *, comparison=True):
     step = block_minutes//15
-    base = solve(b,market,data,step,"base")
+    base = solve(b,market,data,step,"base") if comparison else None
     joint = solve(b,market,data,step)
     mw = joint["mw"]
-    called = any(mw[k][i] and (data[k][i] or ZERO)[1] for i in range(N) for k in SERVICES)
+    called = comparison and any(mw[k][i] and (data[k][i] or ZERO)[1] for i in range(N) for k in SERVICES)
     held = solve(b,market,data,step,"held",mw) if called else joint
     rows = []
     eta = math.sqrt(b.roundtripEfficiency)
     for i,price in enumerate(market.prices):
         q = joint["schedule"][i]
         row = dict(datetime=(midnight+timedelta(minutes=15*i)).isoformat(),dayAheadPrice=price,
-                   unrestrictedMW=base["schedule"][i],noCallMW=held["schedule"][i],scheduledMW=q,
+                   scheduledMW=q,
                    socStart=joint["soc"][i],socEnd=joint["soc"][i+1],dayAheadEUR=price*q*DT)
+        if comparison:
+            row.update(unrestrictedMW=base["schedule"][i], noCallMW=held["schedule"][i])
         actual = q
         fees = cash = 0.
         for k in SERVICES:
@@ -158,8 +160,12 @@ def backtest_day(b, market, data, block_minutes, midnight):
         rows.append(row)
     totals = {key:math.fsum(r[key] for r in rows) for key in
               ("capacityEUR","upFee","downFee","fcrFee","dayAheadEUR","activationEUR","wearEUR","marginEUR","cycles","upMWh","downMWh")}
+    if abs(totals["marginEUR"]-joint["value"])>1e-4:
+        raise ValueError("Joint margin failed reconciliation.")
+    if not comparison:
+        return totals, rows
     counter = held["value"] if called else joint["value"]-totals["capacityEUR"]
-    if (abs(totals["marginEUR"]-joint["value"])>1e-4 or joint["value"]+1e-4 < base["value"]
+    if (joint["value"]+1e-4 < base["value"]
             or counter > base["value"]+1e-4):
         raise ValueError("Reserve margin failed reconciliation.")
     totals.update(baseEUR=base["value"],noCallEUR=counter,opportunityEUR=base["value"]-counter,

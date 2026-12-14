@@ -76,8 +76,12 @@ export default function EconomicsPanel({good,costs,change,data,stress,grid,alter
             ['Added capacity ceiling · €/kWh','extra'],['Required gross realisation','required']
           ] as const).map(([label,key])=><tr key={key} className={key==='net'?'emphasis':''}><th>{label}</th>
             {rows.map(r=><td key={r.index} title={key==='required'?'':exact(r[key])}>{key==='required'?r.required==null?'—':r.required.toFixed(1)+'%':
-              ['extra','maxUnit'].includes(key)?exact(r[key]):money(r[key])}</td>)}</tr>)}</tbody>
+              ['extra','maxUnit'].includes(key)?exact(r[key]):money(r[key])}</td>)}</tr>)}
+          <tr><th>Project IRR</th>{rows.map(r=><td key={r.index}>{r.irrPercent==null?'—':r.irrPercent.toFixed(2)+'%'}</td>)}</tr>
+          <tr><th>Simple payback · years</th>{rows.map(r=><td key={r.index}>{r.paybackYears?.toFixed(2)??'—'}</td>)}</tr>
+          </tbody>
         </table></div>
+        <p className="sub mt-2">IRR and payback require whole years with at least 99% day coverage. They repeat average annual operating contribution less fixed costs over the project life, with no terminal value. Payback beyond project life is blank.</p>
         <p className="sub mt-2">A required realisation above 100% exceeds the historical gross margin. A dash indicates missing inputs or an undefined comparison.</p>
       </section>
     </div>

@@ -9,7 +9,8 @@ import type { Snapshot } from './components/StudyLibrary';
 import SizingResults from './components/SizingResults';
 import SolarWorkspaces, {type Workspace} from './components/SolarWorkspaces';
 import MarketPreview from './components/MarketPreview';
-import { markets } from './types';
+import ReserveSetup from './components/ReserveSetup';
+import { markets, serviceLabels, type ReserveOptions } from './types';
 import type { BessParameters, Market, SizingState, StudyPreview, DeskWindow } from './types';
 
 const labels: Record<Market, string> = { daa: 'Day-ahead auction', ida: 'Intraday auction', idc: 'Intraday continuous (ID1)' };
@@ -26,7 +27,15 @@ const presets = [
 const original:BessParameters={capacityMWh:4,maxPowerMW:1,roundtripEfficiency:.85,wearCostPerMWh:20,maxCyclesPerDay:null};
 const initial = {zone:'CZ', start:presets[0][1], end:presets[0][2]};
 
+const emptyOptions:ReserveOptions={services:[],source:'cz',calls:false,blockMinutes:240};
+
 function App() {
+  const [options,setOptions]=useState(emptyOptions);
+  const [uploads,setUploads]=useState<File[]>([]);
+  const [replaceInputs,replace]=useState(false);
+  function restoreOptions(config=emptyOptions){
+    setOptions(config);setUploads([]);replace(false);
+  }
   const [workspace,go]=useState<Workspace>('standalone');
   const saveRef=useRef<(alternative?:typeof blank)=>void>(null);
   const [savedVersion,markSaved]=useState('');
@@ -55,6 +64,16 @@ function App() {
   const [pollError, setPollError] = useState('');
   const busy=working||runId!==null;
   const result = run?.status === 'completed' ? run.result : undefined;
+  const joint=options.services.length>0;
+  const reuse=!!(joint&&!replaceInputs&&study&&study.studyId===completed?.studyId&&result?.joint&&
+    JSON.stringify(result.joint.config)===JSON.stringify(options));
+  const eligible=study?.preview.includedDates;
+  const issue=!joint?'':params.maxPowerMW<1?'Reserve bids require at least 1 MW.':
+    (study?study.preview.markets.join()!=='daa':files.ida||files.idc)?'Use day-ahead prices without intraday files.':
+    eligible?.length&&Date.parse(eligible.at(-1)!)-Date.parse(eligible[0])>=366*86400000?'Choose up to 366 calendar days.':
+    options.source==='cz'&&((linked?period.zone!=='CZ':timezone!=='Europe/Prague')||(eligible?.[0]??'9999')<'2025-09-04')?
+      'Use Czech prices on the Prague calendar from 4 Sep 2025 or upload reserve CSVs.':
+    options.source==='csv'&&!reuse&&!uploads.length?'Attach reserve CSV files.':'';
   const durations = compare ? sizes.split(',').map(Number).sort((a,b) => a-b) : [params.capacityMWh / params.maxPowerMW];
   const sweep=durationRange(range[0],range[1],range[2]);
   const workload=durations.length*(study?.preview.modelledDays??0);
@@ -80,7 +99,7 @@ function App() {
   function create(){
     if(busy||analysis.actions.running){go('standalone');return;}
     if(!allowOpen())return;
-    setCompleted(null);setRun(null);setPending(null);setSavedName('');setDraft(false);
+    restoreOptions();setCompleted(null);setRun(null);setPending(null);setSavedName('');setDraft(false);
     setSetup(false);setParams(original);setCompare(true);setSizes('1, 2, 4');
     setFiles({});setLinked(true);setPeriod(initial);setTimezone('Europe/Prague');setProduct('auto');
     go('standalone');analysis.reset();invalidate();setDraft(false);setWorking(true);
@@ -116,6 +135,7 @@ function App() {
   }, []);
   function restore(snapshot:Snapshot) {
     const {study,batteries,run,name} = snapshot;
+    restoreOptions(run.result?.joint?.config??snapshot.options);
     go('standalone');setDraft(false);setCompleted(study);
     markSaved(JSON.stringify([snapshot.costs??blank,run.result?.benchmark?.id,run.result?.reserve?.id,run.result?.tests?.map(t=>t.id)??[]]));
     setError('');setPollError('');setStopping(false);setPending(null);analysis.reset();analysis.change(snapshot.costs??blank);setFrozen(true);setSetup(false);setSavedName(name);
@@ -137,7 +157,7 @@ function App() {
     if(!completed||!result)return;
     const batteries=result.scenarios.map(s=>s.battery);
     if(!batteries.length)return;
-    setStudy(completed);setParams(batteries[0]);setLinked(!!completed.preview.desk);
+    restoreOptions(result.joint?.config);setStudy(completed);setParams(batteries[0]);setLinked(!!completed.preview.desk);
     if(completed.preview.desk)setPeriod(completed.preview.desk);
     setFrozen(true);setFiles({});setCompare(batteries.length>1);
     setSizes(batteries.map(b=>b.capacityMWh/b.maxPowerMW).join(', '));
@@ -158,10 +178,16 @@ function App() {
     if (!study || !validBattery) return;
     if(dirty&&!window.confirm('A successful run will replace the current unsaved results. Continue?'))return;
     setPending(null);setError('');setPollError('');setStopping(false);setWorking(true);
-    try { const response = await request<{runId: string}>('/api/sizing', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({studyId:study.studyId, durations, battery:compare ? {...params, capacityMWh:durations[0]*params.maxPowerMW} : params})
-    }); sessionStorage.setItem(activeKey,JSON.stringify({id:response.runId,costs:analysis.costs}));setRunId(response.runId); }
+    try {
+      const body={studyId:study.studyId,durations,battery:compare?{...params,capacityMWh:durations[0]*params.maxPowerMW}:params};
+      const form=new FormData();
+      if(joint){
+        form.append('config',JSON.stringify({...body,options,reuseRun:reuse?run?.runId:undefined}));
+        if(!reuse&&options.source==='csv') uploads.forEach(f=>form.append('files',f));
+      }
+      const response=await request<{runId:string}>(joint?'/api/sizing/reserves':'/api/sizing',joint?
+        {method:'POST',body:form}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      sessionStorage.setItem(activeKey,JSON.stringify({id:response.runId,costs:analysis.costs}));setRunId(response.runId); }
     catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       if (e instanceof ApiError && e.status === 404) setStudy(null);
@@ -184,6 +210,7 @@ function App() {
             setError('The replacement was incomplete. Your previous results are still available. '+(state.result.scenarios.find(s=>s.error)?.error??''));return;
           }
           if(analysis.costs.offers?.length)analysis.change({...analysis.costs,offers:[]});
+          if(state.result?.joint)restoreOptions(state.result.joint.config);
           setRun(state);setCompleted(study);analysis.changeMonth('');setSavedName('');setDraft(false);
         }
         if (state.status === 'completed') { setSetup(false); window.scrollTo({top:0}); }
@@ -221,7 +248,7 @@ function App() {
       <div className="study-heading">
         <div>
           <h1>{showResults ? savedName || title+' · Battery sizing' : 'Battery sizing'}</h1>
-          {showResults && coverage ? <p className="sub">{title} · {dateRange} · {coverage.markets.map(m=>labels[m]).join(' + ')} · {coverage.modelledDays}/{dates.length} days · Historical simulation</p> :
+          {showResults && coverage ? <p className="sub">{title} · {dateRange} · {[...coverage.markets.map(m=>labels[m]),...(result?.joint?.config.services.map(k=>serviceLabels[k])??[])].join(' + ')} · {coverage.modelledDays}/{dates.length} days · Historical simulation</p> :
           <p className="sub">Compare durations on the same delivery days or model a single battery.</p>}
         </div>
         <div className="flex flex-wrap gap-2">
@@ -299,6 +326,9 @@ function App() {
               <button onClick={() => void validate()} disabled={linked ? !period.start || !period.end || period.start > period.end : !Object.keys(files).length}
                 className="w-full rounded-md bg-white/10 hover:bg-white/15 py-2.5 text-sm disabled:opacity-40">{working && !study ? 'Loading…' : study ? 'Refresh price preview' : 'Preview prices & coverage'}</button>
             </fieldset>}
+            <ReserveSetup options={options} change={v=>{resetRun();setOptions(v);}} files={uploads}
+              upload={v=>{resetRun();setUploads(v);replace(true);}} busy={busy} reuse={reuse}
+              refresh={()=>{resetRun();replace(true);}} issue={issue}/>
           </section>
           <section className="size-panel">
             <h2 className="font-semibold flex gap-2 items-center mb-4"><BatteryCharging size={19} className="text-sky-300"/>Battery settings</h2>
@@ -352,14 +382,14 @@ function App() {
               <div><h2 className="font-semibold">{validBattery ? params.maxPowerMW + ' MW · ' + durations.map(h => +h.toFixed(4) + ' h').join(' / ') : 'Check battery settings'}</h2>
                 <p className="text-sm text-slate-400 mt-1">{study.preview.desk && study.preview.desk.zone + " · "}{study.preview.modelledDays} eligible days{validBattery&&<> · {+(params.roundtripEfficiency*100).toFixed(2)}% efficiency · €{params.wearCostPerMWh}/MWh wear</>}</p>
               </div>
-              <button onClick={() => void calculate()} disabled={busy || !validBattery} className="primary-action">
+              <button onClick={() => void calculate()} disabled={busy || !validBattery || !!issue} className="primary-action">
                 <Play size={16}/>{busy ? 'Calculating…' : compare ? 'Run comparison' : 'Run optimization'}
               </button>
             </div>
             {study.preview.excludedDays > 0 && <p className="text-sm text-amber-200 mt-2">{study.preview.excludedDays} excluded days · see coverage below</p>}
             {busy && runId && <div aria-live="polite" className="mt-4 text-sm">
               <progress className="w-full accent-sky-400" max={pending?.total || 1} value={pending?.completed || 0}/>
-              <span>{pending?.scenario ? 'Size ' + pending.scenario + ' of ' + durations.length + ' · ' + pending.currentDate + ' · ' + pending.completed + ' / ' + pending.total + ' scenario-days' : 'Starting…'}</span>
+              <span>{pending?.scenario ? 'Size ' + pending.scenario + ' of ' + durations.length + ' · ' + pending.currentDate + ' · ' + pending.completed + ' / ' + pending.total + ' scenario-days' : pending?.currentDate || 'Starting…'}</span>
               <button className="ml-3 text-sky-300" disabled={stopping} onClick={() => {
                 setStopping(true); request('/api/sizing/' + runId + '/cancel',{method:'POST'}).catch(e => { setError(e.message); setStopping(false); });
               }}>{stopping ? 'Stopping…' : 'Cancel'}</button>
@@ -373,7 +403,7 @@ function App() {
         </div>
       </div>
       </div>
-      <footer className="study-note">Perfect foresight · Daily start and end charge is 0% for sizing and 50% for reserves. Margins exclude trading fees and capital costs. The Investment tab uses your project assumptions. Save a copy before leaving. Unsaved runs expire after one hour.</footer>
+      <footer className="study-note">Perfect foresight · Daily start and end charge is 50% with reserves and 0% for energy-only sizing. Margins exclude trading fees and capital costs. The Investment tab uses your project assumptions. Save a copy before leaving. Unsaved runs expire after one hour.</footer>
     </main>
   </SolarWorkspaces>;
 }

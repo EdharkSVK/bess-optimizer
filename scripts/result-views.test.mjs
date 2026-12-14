@@ -457,3 +457,16 @@ test('filtered trade prices use signed cash and traded volume, with no price on 
   assert.equal(row.buyPrice,10);
   assert.equal(row.sellPrice,null);
 });
+
+test('joint fees and signed activation survive period grouping and exports', () => {
+  const d=day('2025-12-05',100);
+  Object.assign(d,{upFee:12,downFee:2,fcrFee:4,activationEUR:-3,totalRevenue:115});
+  d.schedule[0].reserve={upMW:1,downMW:0,fcrMW:0,activationEUR:-3};
+  const result={daily:[d],coverage:{excludedDates:[]}};
+  const buckets=views.revenueBuckets(result,'month');
+  assert.equal(buckets[0].upFee,12);
+  assert.equal(buckets[0].totalRevenue,115);
+  assert.equal(exportRows.revenueRows(buckets)[0].activation_eur,-3);
+  assert.equal(exportRows.dailyRows(result)[0].fcr_fee_eur,4);
+  assert.equal(exportRows.scheduleRows(result)[0].upMW,1);
+});

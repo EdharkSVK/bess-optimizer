@@ -1,0 +1,3 @@
+datetime,minutes,up_eur_mw_h,down_eur_mw_h,fcr_eur_mw_h,up_fraction,down_fraction,up_eur_mwh,down_eur_mwh
+2025-12-05T00:00:00+01:00,240,12.5,6,8,0.1,0,110,
+2025-12-05T04:00:00+01:00,240,10,7,9,0,0.05,,-10

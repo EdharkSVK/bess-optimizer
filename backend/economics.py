@@ -1,5 +1,6 @@
 """Static project screening on eligible dates, never extrapolate historical earnings."""
 from calendar import isleap
+from datetime import date
 from math import expm1, log1p, fsum
 from typing import Annotated, Literal
 from .quotes import Offer, match
@@ -34,10 +35,30 @@ def recovery_factor(costs):
     return rate / -expm1(-costs.life * log1p(rate)) if rate else 1 / costs.life
 
 
+def project_returns(capex, cash, life):
+    """Level year-end cash flows, no terminal value. Solve the annuity in log space."""
+    if not capex or cash is None or cash <= 0 or not life:
+        return None, None
+    payback = capex / cash
+    lo, hi = -40 / life, log1p(cash / capex)
+    for _ in range(80):
+        mid = (lo + hi) / 2
+        factor = -expm1(-life * mid) / expm1(mid) if mid else life
+        if factor > payback:
+            lo = mid
+        else:
+            hi = mid
+    return 100 * expm1(mid), payback if payback <= life else None
+
+
 def screen(scenarios, costs):
     """Fixed costs pro rata by eligible calendar days. Gross realisation holds dispatch fixed."""
     good = [s for s in scenarios if not s.get('error')]
     years = fsum(1/(366 if isleap(int(d['date'][:4])) else 365) for d in good[0]['daily'])
+    dates = [d["date"] for d in good[0]["daily"]]
+    span = (date.fromisoformat(max(dates)) - date.fromisoformat(min(dates))).days + 1
+    periods = round(span / 365.25)
+    annual_sample = periods and 365 * periods <= span <= 366 * periods and len(dates) >= .99 * span
     if costs.mode == 'off':
         costs = Costs(mode="off")
     recovery = recovery_factor(costs)
@@ -71,7 +92,9 @@ def screen(scenarios, costs):
             extra = (operating-rows[-1]['operating']) / (years*recovery*(energy-rows[-1]['kWh']))
         limit = ((operating-rows[-1]["operating"])/(years*recovery) if rows and recovery
                  else max_capex)
-        rows.append(dict(maxAdded=limit, index=s['index'], kWh=energy, operating=operating, capex=capex, annual=annual,
+        cash = operating / periods - costs.fixed if annual_sample and fixed is not None else None
+        irr, payback = project_returns(capex, cash, costs.life)
+        rows.append(dict(irrPercent=irr, paybackYears=payback, maxAdded=limit, index=s['index'], kWh=energy, operating=operating, capex=capex, annual=annual,
                          fixed=fixed, capitalCharge=annual*years if annual is not None else None, net=net,
                          maxCapex=max_capex, maxUnit=max_unit, required=required, change=change, extra=extra))
     return dict(years=years, recovery=recovery, rows=rows)

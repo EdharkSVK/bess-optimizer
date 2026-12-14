@@ -11,15 +11,18 @@ from .reserve_data import Grid, czech
 from .reserve import backtest_day, inputs
 
 
-class Request(BaseModel):
+class ReserveOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    index: int = Field(ge=0)
-    start: date
-    end: date
     source: Literal["cz","csv"]
     services: list[Literal["up","down","fcr"]] = Field(min_length=1,max_length=3)
     calls: bool = True
     blockMinutes: Literal[15,30,60,120,240] = 240
+
+
+class Request(ReserveOptions):
+    index: int = Field(ge=0)
+    start: date
+    end: date
 
 
 def validate(study, cfg):
@@ -39,20 +42,22 @@ def validate(study, cfg):
     return dates
 
 
-def calculate(study,battery,cfg,dates,files,progress,cancel):
+def read_uploads(cfg, files):
+    if bool(files)!=(cfg.source=="csv"):
+        raise HTTPException(422,"Attach reserve CSV files for CSV mode only.")
+    remaining,uploads = 64*1024*1024,[]
+    for f in files or []:
+        raw = f.file.read(remaining+1)
+        remaining -= len(raw)
+        if remaining < 0:
+            raise HTTPException(413,"Reserve CSV files exceed 64 MiB combined.")
+        uploads.append(raw)
+    return uploads
+
+
+def reserve_days(study, cfg, dates, files, progress, cancel, sources):
+    """Normalise each input once, shared across every duration."""
     zone = ZoneInfo(study.timezone)
-    daily,rows,sources = [],[],[]
-    method = ["Perfect foresight. Day-ahead only vs day-ahead plus reserves. Separate from investment and intraday results.",
-              "50% stored energy at both ends of each day. Physical flows netted every 15 min. Positive MW exports.",
-              "1 MW bids. Headroom at both ends of each quarter for 30 min aFRR and 20 min symmetric FCR. FCR capacity only.",
-              "Uplift = capacity fees + net call effect − forgone day-ahead margin. All margins include wear.",
-              "No-call comparison fixes awards and reoptimises day-ahead. Missing inputs disable that product block.",
-              "Fees in EUR/MW/h. Energy prices in EUR/MWh. Downward calls have negative signed MWh."]
-    if cfg.source=="cz":
-        method += ["ČEPS zone via ENTSO-E A81 daily A06 prices. Assume full acceptance up to reported quantity."]
-        if cfg.calls and set(cfg.services)-{"fcr"}:
-            method += ["ČEPS minute system activation / daily procured MW, capped at 100%. Indicative current price.",
-                       "System proxy excludes longer tenders and individual bid priority. Not a settled asset revenue."]
     start = datetime.combine(cfg.start,time(),zone)
     end = datetime.combine(cfg.end+timedelta(days=1),time(),zone)
     while start < end:
@@ -71,13 +76,30 @@ def calculate(study,battery,cfg,dates,files,progress,cancel):
         for day in subset:
             if cancel.is_set():
                 return None
-            progress(dict(currentDate=day,completed=len(daily)))
             midnight = datetime.combine(date.fromisoformat(day),time(),zone)
             data,counts = inputs(grid,midnight,cfg)
-            totals,schedule = backtest_day(battery,study.days[day]["daa"],data,cfg.blockMinutes,midnight)
-            daily.append(dict(date=day,**totals,**{k+"Blocks":v for k,v in counts.items()}))
-            rows.extend(schedule)
+            yield day, midnight, data, counts
         start = stop
+
+
+def calculate(study,battery,cfg,dates,files,progress,cancel):
+    daily,rows,sources = [],[],[]
+    method = ["Perfect foresight. Day-ahead only vs day-ahead plus reserves. Separate from investment and intraday results.",
+              "50% stored energy at both ends of each day. Physical flows netted every 15 min. Positive MW exports.",
+              "1 MW bids. Headroom at both ends of each quarter for 30 min aFRR and 20 min symmetric FCR. FCR capacity only.",
+              "Uplift = capacity fees + net call effect − forgone day-ahead margin. All margins include wear.",
+              "No-call comparison fixes awards and reoptimises day-ahead. Missing inputs disable that product block.",
+              "Fees in EUR/MW/h. Energy prices in EUR/MWh. Downward calls have negative signed MWh."]
+    if cfg.source=="cz":
+        method += ["ČEPS zone via ENTSO-E A81 daily A06 prices. Assume full acceptance up to reported quantity."]
+        if cfg.calls and set(cfg.services)-{"fcr"}:
+            method += ["ČEPS minute system activation / daily procured MW, capped at 100%. Indicative current price.",
+                       "System proxy excludes longer tenders and individual bid priority. Not a settled asset revenue."]
+    for day, midnight, data, counts in reserve_days(study,cfg,dates,files,progress,cancel,sources):
+        progress(dict(currentDate=day, completed=len(daily)))
+        totals,schedule = backtest_day(battery,study.days[day]["daa"],data,cfg.blockMinutes,midnight)
+        daily.append(dict(date=day,**totals,**{k+"Blocks":v for k,v in counts.items()}))
+        rows.extend(schedule)
     if cancel.is_set():
         return None
     coverage = {k:sum(day[k+"Blocks"] for day in daily) for k in cfg.services}
@@ -107,15 +129,7 @@ def register_reserves(app,lock,lookup,enqueue):
         battery = ctx["batteries"][cfg.index]
         if battery.maxPowerMW < 1:
             raise HTTPException(422,"The reserve model requires at least 1 MW.")
-        if bool(files)!=(cfg.source=="csv"):
-            raise HTTPException(422,"Attach reserve CSV files for CSV mode only.")
-        remaining,uploads = 64*1024*1024,[]
-        for f in files or []:
-            raw = f.file.read(remaining+1)
-            remaining -= len(raw)
-            if remaining < 0:
-                raise HTTPException(413,"Reserve CSV files exceed 64 MiB combined.")
-            uploads.append(raw)
+        uploads = read_uploads(cfg, files)
         cancel = Event()
 
         def run(progress):

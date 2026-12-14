@@ -177,3 +177,97 @@ def test_mixed_mw_files_and_native_quarters():
     grid.put("down_fraction",grid.first,15,.8)
     with pytest.raises(ValueError,match="either"):
         grid.quarter(grid.first,"down",True,False)
+
+
+def test_joint_sizing_frozen_inputs_and_economics(tmp_path, monkeypatch, csv_prices):
+    monkeypatch.setenv("FLEX_LIBRARY", str(tmp_path/"joint.db"))
+
+    def job(response):
+        assert response.status_code == 202, response.text
+        key = response.json()["runId"]
+        for _ in range(400):
+            state = c.get("/api/runs/"+key).json()
+            assert state["status"] != "failed", state["error"]
+            if state["status"] == "completed":
+                return "/api/sizing/"+key, state["result"]
+            sleep(.05)
+        pytest.fail("timeout")
+
+    with TestClient(create_app()) as c:
+        sid = c.post("/api/studies", files={"daa": ("p.csv", csv_prices(day=DAY, prices=[0]))}).json()["studyId"]
+        options = dict(source="csv", services=["up", "down", "fcr"], calls=True, blockMinutes=240)
+        cfg = dict(studyId=sid, battery=B.model_dump(), durations=[.5, 2], options=options)
+        raw = (b"datetime,minutes,up_eur_mw_h,down_eur_mw_h,fcr_eur_mw_h,up_fraction,up_eur_mwh,down_fraction\n"
+               b"2025-12-05T00:00+01:00,240,100,100,1,0.1,50,0")
+        def submit(body, upload=True):
+            return c.post("/api/sizing/reserves", data={"config": json.dumps(body)},
+                          files={"files": ("reserve.csv", raw)} if upload else None)
+
+        assert submit(dict(cfg, battery={"maxPowerMW": .5})).status_code == 422
+        path, result = job(submit(cfg))
+        assert result["joint"]["coverage"] == {"up": 1, "down": 1, "fcr": 1}
+        small, large = result["scenarios"]
+        assert small["totalRevenue"] == pytest.approx(0)
+        assert large["totalRevenue"] == pytest.approx(820)
+        assert large["delta"] == pytest.approx(820)
+        assert large["daily"][0]["activationEUR"] == pytest.approx(20)
+        detail = c.get(path+"/detail/1").json()
+        rows = detail["daily"][0]["schedule"]
+        assert rows[0]["socStartMWh"] == rows[-1]["socEndMWh"] == 1
+        assert sum(r["revenue"] for r in rows) == pytest.approx(820)
+        assert rows[0]["reserve"]["upMW"] == 1
+        costs = dict(energy=1, power=0, connection=0, life=10, discount=0, fixed=0, realisation=80)
+        economics = c.post(path+"/economics", json=costs).json()["base"]["rows"]
+        assert economics[1]["operating"] == pytest.approx(656)
+        assert economics[1]["net"] == pytest.approx(656-200/365)
+        saved = c.post(path+"/save", json={"name":"joint"}).json()["id"]
+        reopened = c.post("/api/library/"+saved+"/open").json()["run"]
+        assert reopened["result"] == result
+        _, replay = job(submit(dict(cfg, reuseRun=reopened["runId"]), False))
+        assert replay["scenarios"] == result["scenarios"]
+        _, stress = job(c.post("/api/sizing/"+reopened["runId"]+"/stress",
+                               json={"tests":[{"kind":"floor","value":0}]}))
+        assert stress["tests"][0]["scenarios"][1]["wearAdjustedMargin"] == pytest.approx(820)
+        with ZipFile(BytesIO(c.post(path+"/workbook", json=costs).content)) as book:
+            assert b"upMW" in book.read("xl/worksheets/sheet8.xml")
+
+
+def test_level_returns_only_for_annual_coverage():
+    from backend.economics import Costs, screen
+    costs = Costs(energy=0, power=0, connection=1000, fixed=10, life=2, discount=0)
+    # 1000 today and two payments of 576.19 imply 10% IRR.
+    scenario = dict(index=0, battery=B.model_dump(), totalRevenue=10+1000*1.21/2.1, wearCost=0,
+                    daily=[dict(date=(START+timedelta(days=i)).date().isoformat()) for i in range(365)])
+    row = screen([scenario], costs)["rows"][0]
+    assert row["irrPercent"] == pytest.approx(10)
+    assert row["paybackYears"] == pytest.approx(2.1/1.21)
+    scenario["daily"] = scenario["daily"][:31]
+    row = screen([scenario], costs)["rows"][0]
+    assert row["irrPercent"] is row["paybackYears"] is None
+
+
+def test_joint_public_inputs_shared_and_missing_services_rejected(monkeypatch):
+    from backend.joint import prepare, settings
+    from backend.reserve_api import ReserveOptions
+
+    history = Study("s", "Europe/Prague", {DAY: {"daa": FLAT}}, {"markets": ["daa"], "desk": {"zone":"CZ"}})
+    options = ReserveOptions(source="cz", services=["fcr"], calls=False)
+    requests = []
+
+    def public(grid, start, end, services, calls, progress, cancel):
+        requests.append(list(services))
+        grid.put("fcr_eur_mw_h", grid.first, 240, 15)
+        grid.put("fcr_mw", grid.first, 240, 1)
+
+    monkeypatch.setattr("backend.reserve_api.czech", public)
+    cfg = settings(history, B, options)
+    frozen = prepare(history, cfg, [], lambda _: None, Event())
+    assert frozen["info"]["coverage"] == {"fcr": 1}
+    assert frozen["info"]["blocks"] == 6
+    assert requests == [["fcr"]]
+    cfg.services.append("up")
+    with pytest.raises(ValueError, match="aFRR"):
+        prepare(history, cfg, [], lambda _: None, Event())
+    history.preview["markets"].append("ida")
+    with pytest.raises(ValueError, match="intraday"):
+        settings(history, B, options)

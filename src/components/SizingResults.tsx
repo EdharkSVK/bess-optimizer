@@ -1,4 +1,5 @@
 import Reserves from './Reserves';
+import {serviceLabels, type JointInfo} from '../types';
 import { useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ArrowRight, CalendarDays, ChevronRight } from 'lucide-react';
@@ -103,7 +104,32 @@ type Section = typeof sections[number];
 const pages={Reserves:[],Summary:[],Sizing:['Duration curve','Detailed totals'],Investment:[],'Risk & drivers':['Stress tests','Revenue drivers','Concentration','Annual history','Market history'],Dispatch:['Schedule','Typical profile']};
 type StudyProps={study:StudyPreview;analysis:Analysis;run:SizingState;alternative:(v:Costs)=>void};
 
+function JointSummary({info,good}:{info:JointInfo;good:Scenario[]}) {
+  const {services,calls,source,blockMinutes}=info.config;
+  const activation=calls&&services.some(k=>k!=='fcr');
+  return <section className="size-panel space-y-2">
+    <div className="row-line"><h2>Revenue by market · EUR</h2>
+      <span className="sub">{source==='cz'?'ČEPS + ENTSO-E':'Reserve CSV'} · {blockMinutes} min blocks · {activation?'With activation':'Capacity only'}</span>
+    </div>
+    <div className="overflow-auto"><table className="case-table">
+      <thead><tr><th>Duration</th><th>Day-ahead</th>
+        {services.map(k=><th key={k}>{serviceLabels[k]} fees</th>)}
+        {activation&&<th>Activation</th>}<th>Wear</th><th>Margin</th></tr></thead>
+      <tbody>{good.map(s=>{
+        const fee=(k:'upFee'|'downFee'|'fcrFee'|'activationEUR')=>s.daily.reduce((sum,d)=>sum+(d[k]??0),0);
+        const da=s.totalRevenue-fee('upFee')-fee('downFee')-fee('fcrFee')-fee('activationEUR');
+        return <tr key={s.index}><th>{duration(s)}</th><td>{euro(da)}</td>
+          {services.map(k=><td key={k}>{euro(fee(`${k}Fee`))}</td>)}
+          {activation&&<td>{euro(fee('activationEUR'))}</td>}<td>{euro(-s.wearCost)}</td><td><b>{euro(s.wearAdjustedMargin)}</b></td></tr>;
+      })}</tbody>
+    </table></div>
+    <p className="sub">Full study coverage · {services.map(k=>serviceLabels[k]+' '+info.coverage[k]+'/'+info.blocks).join(' · ')} complete blocks.
+      Missing blocks disable that service. {activation&&source==='cz'&&'Activation uses a system-wide proxy.'}</p>
+  </section>;
+}
+
 function Results({good:allGood,study,url,analysis,run,alternative}: StudyProps & {good:Scenario[];url:string}) {
+  const joint=run.result?.joint;
   const [section, setSection] = useState<Section>('Summary');
   const [tabs,tab] = useState<Record<Section,string>>({'Reserves':'Reserves','Summary':'Summary','Sizing':'Duration curve','Investment':'Investment','Risk & drivers':'Stress tests','Dispatch':'Schedule'});
   const view=tabs[section];
@@ -193,17 +219,21 @@ function Results({good:allGood,study,url,analysis,run,alternative}: StudyProps &
       <section className="size-panel space-y-3">
         <h2>Calculation basis</h2>
         <p>{fmt(b.maxPowerMW)} MW · {good.map(s=>fmt(s.battery.capacityMWh)).join(' / ')} MWh · {fmt(b.roundtripEfficiency*100)}% round-trip efficiency · €{fmt(b.wearCostPerMWh)} per internal discharged MWh · {b.maxCyclesPerDay===null?'No daily cycle cap':b.maxCyclesPerDay+' cycles/day max'}</p>
-        <p className="sub">Perfect foresight within each sequential market stage. Empty at each daily boundary. No overnight carry, fees, liquidity constraints or annualization. Historical results exclude clock changes and incomplete days.</p>
+        <p className="sub">{joint?'Perfect foresight with joint day-ahead and reserve dispatch. 50% charge at each daily boundary. Buy and sell prices cover day-ahead only.':'Perfect foresight within each sequential market stage. Empty at each daily boundary.'} No overnight carry, fees, liquidity constraints or annualization. Historical results exclude clock changes and incomplete days.</p>
+        {joint?.sources.map((s,i)=><p key={i} className="sub break-all">{s}</p>)}
         {source.files.map(f=><p className="sub break-all" key={f.market}>{f.filename} · SHA-256 {f.sha256}</p>)}
       </section>
       <p className="sub">Solver cache · {run.result?.cachedDays==null?'Not recorded for this run':run.result.cachedDays+' scenario-days reused in this run'}</p>
               <h2>Full study · validated prices</h2><MarketPreview study={study} compact={false}/>
             </div>
           </Popover>
-          <ExportPanel {...{view,good,pair,base,coverage:source,url,analysis,tests,active,grain,date:selectedPeriod,metric}}/>
+          <ExportPanel {...{view,good,pair,base,joint,coverage:source,url,analysis,tests,active,grain,date:selectedPeriod,metric}}/>
         </div>
       </div>}
     </div>
+    {joint&&(view==='Summary'||view==='Detailed totals')&&<JointSummary info={joint} good={good}/>}
+    {joint&&view==='Stress tests'&&<p className="sub">Price shocks affect day-ahead only. Reserve prices and call fractions stay fixed while bids and dispatch are re-optimised.</p>}
+    {section==='Reserves'&&<p className="sub">This separate backtest compares one battery with and without reserves at 50% daily boundaries. To change sizing and investment results, use Edit inputs → Ancillary services.</p>}
     {section==='Reserves'&&<Reserves sizes={allGood} coverage={source} initial={size.index}
       result={run.result?.reserve} analysis={analysis}/>}
     {pages[section].length>0&&<div className="flex gap-2 flex-wrap">{pages[section].map(p=>
