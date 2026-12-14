@@ -14,7 +14,7 @@ export function readSetup<T>(key:string):T|undefined{
   try{return JSON.parse(localStorage.getItem(key)??'null',(_,v)=>v==='__missing_number__'?NaN:v)??undefined;}
   catch{return undefined;}
 }
-export function saveSetup(key:string,value?:SetupDraft|Assumptions){
+export function saveSetup(key:string,value?:object){
   try{
     if(value)localStorage.setItem(key,JSON.stringify(value,(_,v)=>typeof v==='number'&&!Number.isFinite(v)?'__missing_number__':v));
     else localStorage.removeItem(key);

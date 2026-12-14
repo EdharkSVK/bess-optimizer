@@ -1,13 +1,18 @@
 """Profile and solar-study API routes on the local optimizer service."""
 from __future__ import annotations
 
+import csv
 import gzip
+import json
+from dataclasses import asdict
+from uuid import uuid4
+from datetime import timezone
 import time
 from datetime import datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import HTTPException
+from fastapi import HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
@@ -15,6 +20,8 @@ from .btm import BtmRequest, Inputs, candidate_sizes, evaluate, run_btm
 from .engine import CalculationError, solver_info
 from .hybrid import HybridRequest, hybrid_day, new_solver, prepare_hybrid, pv_quarters, run_hybrid
 from .profiles import ProfileCatalog, replay_load
+from .library import database, Name
+from .solar_inputs import parse_profile, summary, StudyProfiles
 from .screening import ScreenRequest, screen
 
 
@@ -48,6 +55,87 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
                 raise HTTPException(404, detail="Completed solar study unavailable. Run the study again.")
             record["touched"] = time.monotonic()
             return record["_context"]
+
+    uploads = app.state.profile_uploads
+
+    @app.post("/api/profiles/upload/{kind}")
+    def upload(kind: Literal["pv","load"], file: UploadFile):
+        raw = file.file.read(16 * 1024**2 + 1)
+        if len(raw) > 16 * 1024**2:
+            raise HTTPException(422, "Maximum profile size is 16 MiB.")
+        try:
+            meta, values = parse_profile(raw, kind, file.filename)
+        except (ValueError, csv.Error) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        with lock:
+            cleanup()
+            key = str(uuid4())
+            uploads[key] = dict(touched=time.monotonic(), meta=meta, values=values)
+        return dict(id=key, **meta)
+
+    @app.get("/api/profiles/load/{site}")
+    def load_profile(site: str):
+        try:
+            return summary(catalog.loads()[site], 60)
+        except (KeyError, OSError, ValueError):
+            raise HTTPException(404, "Consumption profile unavailable.") from None
+
+    def inputs(body):
+        btm = isinstance(body, BtmRequest)
+        overrides = {}
+        with lock:
+            cleanup()
+            for kind, key in (("pv",body.pvProfileId), ("load",getattr(body,"loadProfileId",None))):
+                if not key:
+                    continue
+                item = uploads.get(key)
+                if not item or item["meta"]["kind"] != kind:
+                    raise HTTPException(404, "Profile expired. Reattach the CSV.")
+                item["touched"] = time.monotonic()
+                overrides[kind] = item["meta"]
+                if kind == "pv":
+                    pv = item["values"]
+                else:
+                    loads = {"Uploaded load":next(iter(item["values"].values()))}
+        if "pv" in overrides:
+            if btm or body.studyMode == "weather":
+                if overrides["pv"]["fullYears"] != sorted(pv):
+                    raise ValueError("Use complete UTC PV years for BtM or weather sensitivity.")
+        else:
+            available = catalog.years()
+            selected = body.years if btm and body.years else available
+            pv = {y: catalog.pv(body.technology, y) for y in selected}
+        if not btm:
+            loads = {}
+        elif "load" not in overrides:
+            data = catalog.loads()
+            loads = {k:data[k] for k in (body.sites or data)}
+        return StudyProfiles(pv, loads, overrides)
+
+    @app.post("/api/solar/{run_id}/save", status_code=201)
+    def save_solar(run_id: str, body: Name):
+        with lock:
+            cleanup()
+            row = runs.get(run_id)
+            if not row or row["kind"] not in ("hybrid","btm") or row["status"] != "completed":
+                raise HTTPException(404, "Completed solar study unavailable.")
+            kind, result = row["kind"], row["result"]
+            request, source, scenarios, frozen = row["_context"]
+        hybrid = kind == "hybrid"
+        years = list(scenarios) if hybrid else source
+        dates = sorted({d for days in scenarios.values() for d in days}) if hybrid else []
+        info = dict(kind=kind, source="PV + BESS" if hybrid else "BtM",
+                    markets=source.preview["markets"] if hybrid else [],
+                    start=dates[0] if hybrid else str(min(years)), end=dates[-1] if hybrid else str(max(years)),
+                    scenarios=len(years) if hybrid else result["scenarioCount"])
+        doc = dict(schema=2, kind=kind, result=result, request=request.model_dump(),
+                   study=asdict(source) if hybrid else None, profiles=frozen.pack())
+        packed = gzip.compress(json.dumps(doc, allow_nan=False).encode(), 1)
+        key = str(uuid4())
+        with database() as db:
+            db.execute("INSERT INTO studies VALUES (?,?,?,?,?)", (key, body.name.strip(),
+                       datetime.now(timezone.utc).isoformat(), json.dumps(info), packed))
+        return {"id":key}
 
     @app.get("/api/profiles")
     def profiles():
@@ -97,29 +185,28 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
     @app.post("/api/btm/runs", status_code=202)
     def start_btm(body: BtmRequest):
         try:
-            metadata = catalog.metadata()
-        except (KeyError, OSError, ValueError) as exc:
-            raise HTTPException(503, detail=f"Profile catalog error: {exc}") from exc
-        available_years, available_sites = metadata["years"], metadata["loadSites"]
-        if not available_years or not available_sites:
-            raise HTTPException(503, detail="BtM requires the Czech PV and German load catalogs. See profile setup in README.")
-        years = sorted(set(body.years or available_years))
-        sites = tuple(dict.fromkeys(body.sites or available_sites))
-        if not set(years) <= set(available_years) or not set(sites) <= set(available_sites):
-            raise HTTPException(422, detail="Select years and sites from the local profile catalog.")
-        return enqueue("btm", len(years) * len(sites), lambda progress: run_btm(body, catalog, years, sites, progress),
-                       (body, years, sites))
+            frozen = inputs(body)
+        except (ValueError, KeyError, OSError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        years = sorted(set(body.years or frozen.years()))
+        sites = tuple(frozen.loads())
+        if not years or not sites or not set(years) <= set(frozen.years()):
+            raise HTTPException(422, "Select matching PV and consumption profiles.")
+        if body.loadProfileId and not body.rescaleLoad:
+            body = body.model_copy(update={"annualLoadMWh": frozen.overrides["load"]["total"]})
+        return enqueue("btm", len(years) * len(sites), lambda progress: run_btm(body, frozen, years, sites, progress),
+                       (body, years, sites, frozen))
 
     @app.post("/api/btm/runs/{run_id}/detail", status_code=202)
     def btm_detail(run_id: str, detail: BtmDetail):
-        request, years, sites = get_context(run_id, "btm")
+        request, years, sites, frozen = get_context(run_id, "btm")
         candidates = candidate_sizes(request)
         if detail.year not in years or detail.site not in sites or detail.candidate >= len(candidates):
             raise HTTPException(422, detail="The selected scenario was not included in this study.")
 
         def work(_progress):
-            factor = catalog.pv(request.technology, detail.year)
-            load = replay_load(catalog.loads()[detail.site], detail.year, request.annualLoadMWh)
+            factor = frozen.pv(request.technology, detail.year)
+            load = replay_load(frozen.loads()[detail.site], detail.year, request.annualLoadMWh)
             return evaluate(request, candidates[detail.candidate][1], detail.year, load, factor, detail=True)
 
         return enqueue("detail", 1, work)
@@ -134,24 +221,25 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
             record["touched"] = time.monotonic()
             study = record["study"]
         try:
-            scenarios, coverage = prepare_hybrid(body, study, catalog)
+            frozen = inputs(body)
+            scenarios, coverage = prepare_hybrid(body, study, frozen)
             solver_info()
-        except ValueError as exc:
+        except (KeyError, OSError, ValueError) as exc:
             raise HTTPException(422, detail=str(exc)) from exc
         except CalculationError as exc:
             raise HTTPException(503, detail=str(exc)) from exc
         return enqueue("hybrid", sum(len(days) for days in scenarios.values()),
-                       lambda progress: run_hybrid(body, study, catalog, scenarios, coverage, progress),
-                       (body, study, scenarios))
+                       lambda progress: run_hybrid(body, study, frozen, scenarios, coverage, progress),
+                       (body, study, scenarios, frozen))
 
     @app.post("/api/hybrid/runs/{run_id}/detail", status_code=202)
     def hybrid_detail(run_id: str, detail: HybridDetail):
-        request, study, scenarios = get_context(run_id, "hybrid")
+        request, study, scenarios, frozen = get_context(run_id, "hybrid")
         if detail.date not in scenarios.get(detail.year, ()):
             raise HTTPException(422, detail="The selected delivery date was not included in this scenario.")
 
         def work(_progress):
-            pv = pv_quarters(catalog, request, detail.year, detail.date, ZoneInfo(study.timezone))
+            pv = pv_quarters(frozen, request, detail.year, detail.date, ZoneInfo(study.timezone))
             return hybrid_day(request, study.days[detail.date], pv, new_solver(), detail.date, detail=True)
 
         return enqueue("detail", 1, work)

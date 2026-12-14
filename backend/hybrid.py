@@ -12,7 +12,7 @@ import pyomo.environ as pyo
 from pydantic import Field
 from pyomo.opt import SolverStatus, TerminationCondition
 
-from .btm import Inputs, stats
+from .btm import Costs, Inputs, stats, fixed_cost
 from .domain import Battery, MARKETS
 from .engine import CalculationError, close, solver_info, solver_path
 from .profiles import HOUR, UTC, year_start
@@ -22,6 +22,8 @@ DURATION = 0.25
 
 
 class HybridRequest(Inputs):
+    pvProfileId: str | None = None
+    costs: Costs | None = None
     studyId: str
     technology: Literal["fixed", "tracking"]
     pvMWp: float = Field(ge=0)
@@ -39,8 +41,8 @@ def utc_hours(day, zone):
 
 
 def prepare_hybrid(request, study, catalog):
-    if study.timezone != "Europe/Prague" or tuple(study.preview["markets"]) != MARKETS:
-        raise ValueError("Utility PV + BESS requires DAA, IDA and IDC files in the Europe/Prague timezone.")
+    if study.timezone != "Europe/Prague" or "daa" not in study.preview["markets"]:
+        raise ValueError("Utility PV + BESS requires day-ahead prices in the Europe/Prague timezone.")
     years = catalog.years()
     if not years:
         raise ValueError("The Czech PV catalog is unavailable.")
@@ -70,10 +72,11 @@ def prepare_hybrid(request, study, catalog):
                      len(by_year[price_year]) - len(days))
     else:
         for year, keys in sorted(by_year.items()):
-            days = [key for key in keys if all(t.year in years for t in utc_hours(key, zone))]
+            days = [key for key in keys if all(t.year in years and (not hasattr(catalog, "contains") or catalog.contains(t))
+                                              for t in utc_hours(key, zone))]
             remember(year, days, (date(year + 1, 1, 1) - date(year, 1, 1)).days, len(keys) - len(days))
     if not scenarios:
-        raise ValueError("No common complete delivery days have both PV and all three market prices.")
+        raise ValueError("No common complete delivery days have both PV and all included market prices.")
     return scenarios, coverage
 
 
@@ -82,9 +85,12 @@ def pv_quarters(catalog, request, year, key, zone):
     for stamp in utc_hours(key, zone):
         if request.studyMode == "weather":
             stamp = stamp.replace(year=year)
+        if hasattr(catalog, "quarters"):
+            result.extend(catalog.quarters(stamp) * request.pvMWp)
+            continue
         index = (stamp - year_start(stamp.year)) // HOUR
         result.append(catalog.pv(request.technology, stamp.year)[index] * request.pvMWp)
-    return np.repeat(result, 4)
+    return np.asarray(result) if hasattr(catalog, "quarters") else np.repeat(result, 4)
 
 
 def solve_hybrid_stage(request, market, data, pv, previous, previous_wear, solver):
@@ -175,6 +181,8 @@ def hybrid_day(request, markets, pv, solver, day, detail=False):
     previous, wear = np.zeros(len(pv)), 0.
     stages = {}
     for market in MARKETS:
+        if market not in markets:
+            continue
         try:
             stage = solve_hybrid_stage(request, market, markets[market], pv, previous, wear, solver)
         except Exception as exc:
@@ -182,7 +190,7 @@ def hybrid_day(request, markets, pv, solver, day, detail=False):
         previous, wear = stage["net"], stage["wear"]
         stages[market] = stage
     totals = {market: stage["gross"] for market, stage in stages.items()}
-    final = stages[MARKETS[-1]]
+    final = stages[next(reversed(stages))]
     metrics = dict(marketRevenue=totals, gross=sum(totals.values()), wear=wear,
                    margin=sum(totals.values()) - wear, pvMWh=float(pv.sum() * DURATION))
     for flow in ("pvCharge", "pvExport", "gridCharge", "discharge", "export", "curtail"):
@@ -211,10 +219,18 @@ def run_hybrid(request, study, catalog, scenarios, coverage, progress):
     complete = 0
     results = []
     for year, keys in scenarios.items():
-        result = {"year": year, "dates": list(keys), "marketRevenue": dict.fromkeys(MARKETS, 0.)}
+        result = {"year": year, "dates": list(keys), "marketRevenue": dict.fromkeys(study.preview["markets"], 0.)}
+        profile = defaultdict(lambda: np.zeros(96))
+        result["daily"] = []
         for key in keys:
             pv = pv_quarters(catalog, request, year, key, zone)
-            daily = hybrid_day(request, study.days[key], pv, solver, key)
+            detail = hybrid_day(request, study.days[key], pv, solver, key, detail=True)
+            daily = detail["metrics"]
+            for i, row in enumerate(detail["rows"]):
+                for name, value in row.items():
+                    if name != "datetime":
+                        profile[name][i] += value
+            result["daily"].append(dict(date=key, **daily))
             for metric, value in daily.items():
                 if metric == "marketRevenue":
                     for market, revenue in value.items():
@@ -223,6 +239,13 @@ def run_hybrid(request, study, catalog, scenarios, coverage, progress):
                     result[metric] = result.get(metric, 0.) + value
             complete += 1
             progress({"completed": complete, "current": f"{year} · {key}"})
+        result["typical"] = [dict(datetime=f"2000-01-01T{i//4:02}:{15*(i%4):02}:00",
+                                  **{k:float(v[i]/len(keys)) for k,v in profile.items()}) for i in range(96)]
+        if request.costs:
+            capital, opex = fixed_cost(request, request.costs)
+            share = len(keys) / ((date.fromisoformat(keys[0]).replace(month=12,day=31)).timetuple().tm_yday)
+            result.update(capitalCharge=capital*share, fixedOpex=opex*share,
+                          net=result["margin"] - (capital+opex)*share)
         results.append(result)
     return {"years": results, "coverage": coverage, "mode": request.studyMode,
             "setup": request.model_dump(exclude={"studyId", "priceYear"}),

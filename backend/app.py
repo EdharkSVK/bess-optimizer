@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
-from .desk import DeskUnavailable, desk_study, study_preview
+from .desk import DeskUnavailable, desk_study, study_preview, load_window
 from .sizing import register_sizing
 from .domain import Battery, InputError, make_study
 from .engine import CalculationError, optimize, solver_info
@@ -49,8 +49,13 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
     # Exposed only for deterministic lifecycle/expiry tests; there is no persistence.
     app.state.studies, app.state.runs, app.state.lock = studies, runs, lock
 
+    app.state.profile_uploads = {}
+
     def cleanup():
         now = time.monotonic()
+        for key, record in list(app.state.profile_uploads.items()):
+            if now - record["touched"] > TTL:
+                del app.state.profile_uploads[key]
         for key, record in list(studies.items()):
             if now - record["touched"] > TTL:
                 del studies[key]
@@ -95,7 +100,15 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
 
     @app.get("/api/desk")
     def desk_status():
-        return {"configured": bool(os.getenv("DESK_PRICE_URL"))}
+        configured = False
+        if os.getenv("DESK_PRICE_URL"):
+            try:
+                today = date.today()
+                load_window("CZ", today, today)
+                configured = True
+            except DeskUnavailable:
+                pass
+        return {"configured": configured, "reserves": bool(os.getenv("ENTSOE_API_TOKEN"))}
 
     @app.post("/api/studies")
     async def create_study(
@@ -120,7 +133,7 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
             from starlette.concurrency import run_in_threadpool
             if zone or start or end:
                 if not zone or not start or not end or daa or timezone != "Europe/Prague" or dayAheadProduct != "auto":
-                    raise InputError("Select one Desk zone and date range with automatic delivery products.")
+                    raise InputError("Select one bidding zone and date range with automatic delivery products.")
                 study = await run_in_threadpool(desk_study, zone, start, end, files)
             else:
                 study = await run_in_threadpool(make_study, files, timezone, dayAheadProduct)

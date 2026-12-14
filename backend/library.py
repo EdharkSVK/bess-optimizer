@@ -52,6 +52,14 @@ def database():
         raise HTTPException(503, "Local study storage unavailable. Check disk space and permissions.") from exc
 
 
+def restore_prices(doc):
+    source = doc["study"]
+    days = {day: {market: MarketDay(tuple(data["prices"]), data["product_minutes"])
+                  for market, data in values.items()} for day, values in source["days"].items()}
+    study = Study(source["id"], source["timezone"], days, source["preview"])
+    return study
+
+
 def register_library(app, lock, studies, runs, cleanup, lookup):
     @app.get("/api/library")
     def catalog():
@@ -110,22 +118,49 @@ def register_library(app, lock, studies, runs, cleanup, lookup):
             for test, idx, data in db.execute("SELECT test,scenario,payload FROM stress_dispatch WHERE study=?", (key,)):
                 cases.setdefault(test, {})[idx] = data
         doc = json.loads(gzip.decompress(row[1]))
+        if doc["schema"] == 2:
+            from .btm import BtmRequest
+            from .hybrid import HybridRequest
+            from .solar_inputs import StudyProfiles
+            frozen = StudyProfiles.unpack(doc["profiles"])
+            config, result, kind = doc["request"], doc["result"], doc["kind"]
+            refs = {}
+            run_id = str(uuid4())
+            study = restore_prices(doc) if kind == "hybrid" else None
+            with lock:
+                cleanup()
+                for label, meta in frozen.overrides.items():
+                    token = str(uuid4())
+                    data = frozen.solar if label == "pv" else frozen.consumption
+                    app.state.profile_uploads[token] = dict(touched=time.monotonic(), meta=meta, values=data)
+                    refs[label] = dict(id=token, **meta)
+                    config[label+"ProfileId"] = token
+                if study:
+                    studies[study.id] = dict(study=study,touched=time.monotonic())
+                    scenarios = {item["year"]:item["dates"] for item in result["years"]}
+                    context = (HybridRequest.model_validate(config), study, scenarios, frozen)
+                    total = sum(map(len,scenarios.values()))
+                else:
+                    context = (BtmRequest.model_validate(config), result["years"], result["sites"], frozen)
+                    total = result["scenarioCount"]
+                run = dict(runId=run_id, kind=kind, status="completed", result=result,
+                           completed=total, total=total, error=None)
+                runs[run_id] = dict(**run, _context=context, touched=time.monotonic())
+            return dict(name=row[0], kind=kind, run=run, settings=config, profiles=refs,
+                        study=study_preview(study) if study else None)
         if doc["schema"] != 1:
             raise HTTPException(409, "Unsupported study format.")
         # Upgrade legacy snapshots in memory only. Preserve the frozen dispatch.
         for s in doc["result"]["scenarios"]:
             if not s.get("error") and "peak" not in s["daily"][0]:
                 enrich(s, json.loads(gzip.decompress(details[s["index"]])))
-        source = doc["study"]
-        days = {day: {market: MarketDay(tuple(data["prices"]), data["product_minutes"])
-                      for market, data in values.items()} for day, values in source["days"].items()}
-        study = Study(source["id"], source["timezone"], days, source["preview"])
+        study = restore_prices(doc)
         batteries = [Battery(**battery) for battery in doc["batteries"]]
         costs = Costs(**doc.get("costs", {}))
         context = dict(operation=doc["result"].get("operation"), joint=doc.get("joint"), study=study, details=details, alternatives=alternatives, costs=costs, testDetails=cases, batteries=batteries, cancel=Event(),
                        originalRun=doc["originalRun"])
         run_id = str(uuid4())
-        total = len(days) * len(batteries)
+        total = len(study.days) * len(batteries)
         run = dict(runId=run_id, kind="sizing", status="completed", result=doc["result"],
                    completed=total, total=total, error=None)
         with lock:

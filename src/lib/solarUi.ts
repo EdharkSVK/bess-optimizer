@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
 import { getJob, queueJob } from './solar';
 import type { Job } from './solar';
@@ -14,6 +14,7 @@ export const number = (v: number, digits = 2) => new Intl.NumberFormat('en-GB', 
 export const money = (v: number) => new Intl.NumberFormat('en-IE', { style: 'currency', currency: 'EUR', minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(v);
 
 export function useSolarJob<T>() {
+  const done=useRef<((job:Job<T>)=>void)|undefined>(undefined);
   const [id, setId] = useState('');
   const [state, setState] = useState<Job<T> | null>(null);
   const [working, setWorking] = useState(false);
@@ -28,6 +29,7 @@ export function useSolarJob<T>() {
         const response = await getJob<T>(id, controller.signal);
         if (controller.signal.aborted) return;
         setState(response);
+        if(response.status==='completed'){done.current?.(response);done.current=undefined;}
         setError(response.error ?? '');
         if (response.status === 'queued' || response.status === 'running') timer = setTimeout(refresh, 800);
       } catch (e) {
@@ -40,7 +42,8 @@ export function useSolarJob<T>() {
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [id]);
-  async function start(url: string, body: object) {
+  async function start(url: string, body: object, complete?:(job:Job<T>)=>void) {
+    done.current=complete;
     setState(null);
     setId('');
     setWorking(true);

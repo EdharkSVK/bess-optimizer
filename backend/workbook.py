@@ -72,7 +72,7 @@ def workbook(run_id, context, result, costs=None):
         "Top 10 days EUR", "April to September EUR", "Best day", "Best day EUR", "Days below EUR 0.005"])
     previous = None
     for key, value in [
-        ("Source", "ENTSO-E via Market Desk · " + desk["zone"] if desk else "Analyst CSV"),
+        ("Source", "ENTSO-E · " + desk["zone"] if desk else "Analyst CSV"),
         ("Time zone", study.timezone), ("Markets", ", ".join(preview["markets"]).upper()),
         ("Modelled days", len(study.days)), ("Excluded days", preview["excludedDays"]),
         ("Outcome", "Cancelled · completed scenarios only" if result["cancelled"] else "See Assumptions for scenario status"),

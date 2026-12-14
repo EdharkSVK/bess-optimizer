@@ -1,3 +1,5 @@
+import {useContext} from 'react';
+import {Sources} from '../lib/sources';
 import {useState} from 'react';
 import {CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis} from 'recharts';
 import {chartTick,compact,tip,euro} from '../lib/format';
@@ -14,6 +16,7 @@ const fmt=(n:number|null)=>n===null?'—':euro(n);
 export default function MarketHistory({series,benchmark,start,running,count,external,zone}:{
   series?:HistorySeries[];benchmark?:Benchmark;start:(q:MarketQuery)=>void;running:boolean;count:number;external:boolean;zone:string
 }){
+  const available=useContext(Sources).configured;
   const [query,edit]=useState<MarketQuery>(benchmark?.config??{zones:[zone,'DE-LU'].filter((z,i,a)=>a.indexOf(z)===i),start:thisYear-1,end:thisYear-1,matched:true,compression:0});
   const [choice,select]=useState(0);
   const [measure,set]=useState<keyof typeof metrics>('margin');
@@ -50,9 +53,9 @@ export default function MarketHistory({series,benchmark,start,running,count,exte
   const lines=Array.from(chart.values()).sort((a,b)=>String(a.label).localeCompare(String(b.label)));
   const batch=benchmark?.config;
   return <div className="space-y-4">
-    {external&&<section className="size-panel space-y-3">
+    {external&&available&&<section className="size-panel space-y-3">
       <div className="row-line"><h2>Compare day-ahead markets</h2><button className="text-action" onClick={()=>edit({...query,start:thisYear-10,end:thisYear-1})}>Last 10 closed years</button></div>
-      <p className="sub">Independent of the study dates. Applies the completed battery settings to fresh Market Desk day-ahead history, with no intraday stages. Uses annual batches and keeps summary results.</p>
+      <p className="sub">Independent of the study dates. Applies the completed battery settings to built-in day-ahead history, with no intraday stages. Uses annual batches and keeps summary results.</p>
       <form className="space-y-3" onSubmit={e=>{e.preventDefault();start(query);}}>
         <div className="flex flex-wrap gap-2">{zones.map(z=><button type="button" className="size-chip" key={z} aria-pressed={query.zones.includes(z)} onClick={()=>edit({...query,zones:query.zones.includes(z)?query.zones.filter(k=>k!==z):[...query.zones,z]})}>{z}</button>)}</div>
         <div className="offer-entry">{(['start','end'] as const).map(k=><label key={k}>{k==='start'?'First year':'Last year'}

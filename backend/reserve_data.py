@@ -246,7 +246,7 @@ def activation(grid, raw, prices):
 def czech(grid, start, end, services, calls, progress, cancel):
     token = os.getenv("ENTSOE_API_TOKEN")
     if not token:
-        raise ValueError("Configure ENTSOE_API_TOKEN on the server or use CSV files.")
+        raise ValueError("Built-in reserve data is unavailable. Upload reserve CSVs.")
     def stamp(t):
         return t.astimezone(timezone.utc).strftime("%Y%m%d%H%M")
     afrr = bool(set(services) & {"up","down"})

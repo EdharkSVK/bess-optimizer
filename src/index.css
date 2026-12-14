@@ -446,3 +446,44 @@ button.day-row:hover,.library-item:hover {background:#eff7ff}
   .appbar .workspace-picker {left:auto;right:-75px}
   .setup-shell .review-row {flex-wrap:wrap}
 }
+
+/* Shared workspaces */
+.appbar .workspace-links {display:flex;align-items:center;gap:3px}
+.appbar .workspace-links button[aria-pressed=true] {background:#164a81;color:#fff}
+.solar-space .metrics>div {border-bottom:1px solid var(--rule)}
+.solar-space .metrics strong {font-size:clamp(17px,1.8vw,26px)}
+.solar-space .solar-metrics:has(>div:nth-child(3):last-child) {grid-template-columns:repeat(3,minmax(0,1fr))}
+.solar-space .solar-metrics:has(>div:nth-child(2):last-child) {grid-template-columns:repeat(2,minmax(0,1fr))}
+.solar-space .solar-metrics:has(>div:only-child) {grid-template-columns:1fr}
+.solar-space .setup-summary p,.solar-space .sub {overflow-wrap:anywhere}
+.solar-space .scope-row select {max-width:100%}
+.solar-space [class*="text-teal-"],.solar-space [class*="text-emerald-"] {color:#087562}
+.solar-space [class*="text-amber-"] {color:#93510d}
+.solar-space .dataset-name {text-align:left}
+.solar-space .dataset-actions button:not(.outline-action) {color:var(--blue)}
+.solar-space .recommendation .outline-action {color:#104e99;background:white}
+.solar-space .case-table tr.emphasis {background:#eef6ff}
+.solar-space .size-panel h3 {font-weight:600}
+.solar-space .study-bar {margin-bottom:14px}
+.solar-space .size-panel select {max-width:100%}
+.solar-space .recharts-legend-item {font-size:12px}
+.solar-space [role=alert] {color:#a13423}
+.solar-space .recommendation strong {font-size:clamp(20px,2vw,30px)}
+@media(max-width:1100px){
+  .appbar nav>button,.appbar nav>div>button {padding:8px;font-size:13px}
+}
+@media(max-width:950px){
+  .appbar nav {width:100%;justify-content:space-between}
+  .appbar nav>div.workspace-links {width:100%;display:grid;grid-template-columns:1.35fr 1fr .65fr;gap:4px}
+  .appbar .workspace-links button {justify-content:center;white-space:nowrap;min-height:40px}
+  .appbar .workspace-picker {left:0;right:auto}
+}
+@media(max-width:600px){
+  .appbar nav>button,.appbar nav>div>button {padding:7px 3px;font-size:12px}
+  .other-space {padding-inline:12px}
+  .solar-space .scope-row label {display:grid;gap:4px;max-width:100%;font-size:12px}
+  .solar-space .scope-row select {font-size:12px}
+  .solar-space .study-bar {position:static}
+  .solar-space .metrics strong {font-size:16px}
+  .solar-space .solar-metrics:has(>div:nth-child(3):last-child) {grid-template-columns:1fr}
+}

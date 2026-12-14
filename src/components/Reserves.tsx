@@ -1,3 +1,5 @@
+import {useContext} from 'react';
+import {Sources} from '../lib/sources';
 import {marketColors} from '../types';
 import {useState} from 'react';
 import {Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis} from 'recharts';
@@ -14,8 +16,8 @@ export default function Reserves({sizes,initial,coverage,analysis,result}:Props)
   const cfg=result?.config;
   const dates=sizes[0].daily.map(d=>d.date);
   const last=dates[dates.length-1];
-  const cz=coverage.timezone==='Europe/Prague'&&(!coverage.desk||coverage.desk.zone==='CZ')&&last>='2025-09-04';
-  const [source,setSource]=useState(cfg?.source??(cz&&coverage.desk?'cz':'csv'));
+  const cz=useContext(Sources).reserves&&coverage.timezone==='Europe/Prague'&&(!coverage.desk||coverage.desk.zone==='CZ')&&last>='2025-09-04';
+  const [source,setSource]=useState(cz?(cfg?.source??(coverage.desk?'cz':'csv')):'csv');
   const [index,pick]=useState(cfg?.index??initial);
   const [services,select]=useState<Service[]>(cfg?.services??['up','down']);
   const [minutes,block]=useState(cfg?.blockMinutes??240);

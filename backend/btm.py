@@ -46,6 +46,9 @@ class Costs(Inputs):
 
 
 class BtmRequest(Inputs):
+    pvProfileId: str | None = None
+    loadProfileId: str | None = None
+    rescaleLoad: bool = False
     technology: Literal["residential", "industrial"]
     annualLoadMWh: float = Field(gt=0)
     importTariff: float = Field(ge=0)
@@ -76,8 +79,10 @@ def fixed_cost(size, costs):
         return rate / -expm1(-life * log1p(rate)) if rate else 1 / life
 
     pv_capex = size.pvMWp * costs.pvCapexPerMWp
-    battery_capex = size.batteryMW * costs.batteryCapexPerMW + size.batteryMWh * costs.batteryCapexPerMWh
-    opex = size.pvMWp * costs.pvOpexPerMWpYear + size.batteryMWh * costs.batteryOpexPerMWhYear
+    power, energy = ((size.batteryMW, size.batteryMWh) if isinstance(size, Size)
+                     else (size.battery.maxPowerMW, size.battery.capacityMWh))
+    battery_capex = power * costs.batteryCapexPerMW + energy * costs.batteryCapexPerMWh
+    opex = size.pvMWp * costs.pvOpexPerMWpYear + energy * costs.batteryOpexPerMWhYear
     return pv_capex * recovery(costs.pvLifeYears) + battery_capex * recovery(costs.batteryLifeYears), opex
 
 
@@ -171,7 +176,16 @@ def evaluate(request, size, year, load, factor, detail=False, average_day=None, 
     # Value the energy serving the load directly so large grid bills cannot round away savings.
     avoided_import = direct + discharge
     import_savings = avoided_import.sum() * request.importTariff
-    metrics = dict(baselineBill=baseline, importCost=bill, exportReceipts=receipts, wear=wear,
+    # Value storage against an equal-PV site, even when it is absent from the candidate list.
+    benefit = 0.
+    if battery:
+        surplus = np.maximum(pv - direct, 0)
+        pv_exports = surplus if request.exportLimitMW is None else np.minimum(surplus, request.exportLimitMW)
+        pv_capital, pv_opex = fixed_cost(Size(pvMWp=size.pvMWp), request.costs)
+        benefit = (discharge.sum() * request.importTariff + (exported - pv_exports.sum()) * request.exportTariff
+                   - wear - (capex - pv_capital) - (opex - pv_opex))
+    metrics = dict(batteryBenefit=benefit, directMWh=direct.sum(), batteryToLoadMWh=discharge.sum(), pvChargeMWh=charge.sum(),
+                   baselineBill=baseline, importCost=bill, exportReceipts=receipts, wear=wear,
                    annualizedCapex=capex, fixedOpex=opex, netSavings=import_savings + receipts - wear - capex - opex,
                    peakImportMW=grid.max(), peakExportMW=export.max(), importedMWh=imported,
                    exportedMWh=exported, pvMWh=pv.sum(), curtailedMWh=curtail.sum(),

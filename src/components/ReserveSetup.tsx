@@ -1,3 +1,5 @@
+import {useContext} from 'react';
+import {Sources} from '../lib/sources';
 import {useRef, useState} from 'react';
 import {Check, Download, Upload, X} from 'lucide-react';
 import Papa from 'papaparse';
@@ -8,12 +10,13 @@ const products=Object.keys(serviceLabels) as Service[];
 const intervals=[15,30,60,120,240];
 
 interface RowProps {
+  prefix?:string;
   market:Market|Service; included:boolean; source?:string; file?:File;
   choose?:(file?:File)=>void; toggle?:()=>void; locked?:boolean;
   coverage?:string; children?:React.ReactNode;
 }
 
-export function DatasetRow({market,included,source,file,choose,toggle,locked,coverage,children}:RowProps){
+export function DatasetRow({prefix='',market,included,source,file,choose,toggle,locked,coverage,children}:RowProps){
   const picker=useRef<HTMLInputElement>(null);
   const label=marketLabels[market];
   return <div className="dataset-row" data-included={included}>
@@ -25,10 +28,10 @@ export function DatasetRow({market,included,source,file,choose,toggle,locked,cov
     </button>
     <div className="dataset-origin">{file?.name??source??'Optional CSV'}</div>
     <div className="dataset-actions">
-      {choose?<><input ref={picker} hidden id={'file-'+market} aria-label={label+' CSV'} type="file" accept=".csv,text/csv"
+      {choose?<><input ref={picker} hidden id={prefix+'file-'+market} aria-label={label+' CSV'} type="file" accept=".csv,text/csv"
         onChange={e=>{const f=e.target.files?.[0];if(f)choose(f);e.target.value='';}}/>
         <a aria-label={'Download '+label+' template'} title="Download template" download href={'/examples/'+market+'.csv'}><Download size={16}/></a>
-        <button className="outline-action" aria-label={'Upload '+label} onClick={()=>picker.current?.click()}><Upload size={15}/>{file?'Replace':'Upload'}</button>
+        <button className="outline-action" aria-label={'Upload '+label} onClick={()=>picker.current?.click()}><Upload size={15}/>{file||included?'Replace':'Upload'}</button>
         {file&&<button aria-label={'Remove '+label} onClick={()=>choose()}><X size={17}/></button>}
       </>:locked?<span className="sub">{included?'Included':'Excluded'}</span>:
         <button className="size-chip" aria-label={(included?'Remove ':'Include ')+label} aria-pressed={included} onClick={toggle}>{included?'Included':'Include'}</button>}
@@ -45,6 +48,7 @@ interface Props {
 }
 
 export default function ReserveSetup({options,files,combined,change,reuse,saved,info,issue,restoredIntervals}:Props){
+  const enabled=useContext(Sources).reserves;
   const {services,source,calls,blockMinutes}=options;
   const [importError,warn]=useState('');
   const csv=source==='csv';
@@ -72,8 +76,8 @@ export default function ReserveSetup({options,files,combined,change,reuse,saved,
   const frozen=!!saved&&!combined.length&&!Object.keys(files).length&&csv;
   return <div className="space-y-3">
     <div className="row-line"><h3>Ancillary services</h3>
-      <div className="source-toggle">{(['cz','csv'] as const).map(s=><button key={s} aria-label={s==='cz'?'Reserve Market Desk':'Reserve CSV'}
-        aria-pressed={source===s} onClick={()=>{if(source!==s)switchSource(s);}}>{s==='cz'?'Market Desk':'Upload CSV'}</button>)}</div>
+      {csv&&enabled&&!combined.length&&!Object.keys(files).length&&!frozen&&<button className="text-action" onClick={()=>switchSource('cz')}>Use built-in Czech prices</button>}
+      {!csv&&<button className="text-action" onClick={()=>switchSource('csv')}>Use reserve CSVs</button>}
     </div>
     {!csv&&<p className="sub">ČEPS + ENTSO-E · Czech delivery dates from 4 Sep 2025 · 4-hour commitments</p>}
     {frozen&&<div className="row-line"><span className="sub">Saved reserve inputs</span><button className="text-action" onClick={()=>switchSource('csv')}>Replace files</button></div>}
@@ -84,7 +88,7 @@ export default function ReserveSetup({options,files,combined,change,reuse,saved,
       const available=info?.coverage[k];
       return <DatasetRow key={k} market={k} included={services.includes(k)} file={item?.file}
         coverage={available==null?undefined:available+'/'+info!.blocks+' blocks'}
-        source={!csv?'Market Desk':frozen?saved?.includes(k)?'Saved prices':'Unavailable':combined.length?'Combined CSV':undefined}
+        source={!csv?'Built-in Czech prices':frozen?saved?.includes(k)?'Saved prices':'Unavailable':combined.length?'Combined CSV':undefined}
         choose={csv&&!combined.length&&!frozen?file=>choose(k,file,item?item.minutes:restoredIntervals?.[k]):undefined}
         locked={frozen&&!saved?.includes(k)} toggle={!csv||combined.length||frozen?()=>toggle(k):undefined}>
         {item&&<label className="interval-pick">Price interval
@@ -105,7 +109,7 @@ export default function ReserveSetup({options,files,combined,change,reuse,saved,
           {intervals.map(i=><option value={i} key={i}>{i} min</option>)}</select></label>}
         {afrr&&<label><input disabled={frozen} type="checkbox" checked={calls} onChange={e=>change({...options,calls:e.target.checked},files,combined,true)}/> Include aFRR activation</label>}
         {reuse&&<span className="sub">Using saved reserve inputs</span>}
-        {reuse&&!csv&&<button className="text-action" onClick={()=>change(options,files,combined,true)}>Refresh reserve inputs</button>}
+        {reuse&&!csv&&enabled&&<button className="text-action" onClick={()=>change(options,files,combined,true)}>Refresh reserve inputs</button>}
       </div>
       {afrr&&calls&&!csv&&<p className="sub">Activation uses a system-wide proxy and indicative energy prices.</p>}
       {issue&&<p role="alert">{issue}</p>}

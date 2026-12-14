@@ -38,6 +38,7 @@ export const btmMetrics = {
   wear: 'Wear allowance', annualizedCapex: 'Annualized CAPEX', fixedOpex: 'Annual OPEX',
   netSavings: 'Net annual savings', peakImportMW: 'Peak import (MW)', peakExportMW: 'Peak export (MW)',
   importedMWh: 'Grid imports (MWh)', exportedMWh: 'Grid exports (MWh)', pvMWh: 'PV generation (MWh)',
+  batteryBenefit:'Battery benefit', directMWh:'Direct PV use (MWh)', batteryToLoadMWh:'Battery to load (MWh)', pvChargeMWh:'PV charging (MWh)',
   curtailedMWh: 'Curtailed PV (MWh)', cycles: 'Equivalent full cycles',
 };
 export type BtmMetric = keyof typeof btmMetrics;
@@ -73,6 +74,8 @@ export interface BtmResult {
 }
 
 export interface HybridYear {
+  daily:({date:string; margin:number; pvMWh:number; gross:number; wear:number; marketRevenue:Partial<Record<Market,number>>})[];
+  typical:PlotRow[]; capitalCharge?:number; fixedOpex?:number; net?:number;
   year: number;
   dates: string[];
   marketRevenue: Record<Market, number>;
@@ -112,3 +115,33 @@ export const getJob = <T,>(id: string, signal: AbortSignal) => request<Job<T>>(`
 export const queueJob = (endpoint: string, body: object) => request<{ runId: string }>(endpoint, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 });
+
+export type SolarKind = 'hybrid'|'btm';
+export interface ProfileInfo {
+  id:string; filename:string; kind:'pv'|'load'; minutes:number; total:number;
+  intervals:number; years:number[]; fullYears:number[]; start:string; end:string; typical:(number|null)[];
+}
+export type Overrides=Partial<Record<'pv'|'load',ProfileInfo>>;
+export type ProjectCosts = {
+  pvCapexPerMWp:number; batteryCapexPerMW:number; batteryCapexPerMWh:number;
+  pvOpexPerMWpYear:number; batteryOpexPerMWhYear:number;
+  pvLifeYears:number; batteryLifeYears:number; discountRate:number;
+};
+export interface SolarSettings {
+  technology:Technology; battery:import('../types').BessParameters; costs?:ProjectCosts|null;
+  pvMWp?:number; importLimitMW?:number; exportLimitMW?:number|null; charging?:'pv'|'pv_grid';
+  studyMode?:'historical'|'weather'; priceYear?:number|null;
+  mode?:'manual'|'sizing'; annualLoadMWh?:number; importTariff?:number; exportTariff?:number;
+  rescaleLoad?:boolean; years?:number[]|null; sites?:string[]|null;
+  sizes?:{pvMWp:number;batteryMW:number;batteryMWh:number}[];
+}
+export interface SolarSnapshot {
+  kind:SolarKind; name:string; study?:import('../types').StudyPreview|null;
+  settings:SolarSettings; profiles:Overrides; run:Job<BtmResult|HybridResult>;
+}
+export type SaveSolar = {runId:string; name:string; saved:(name:string)=>void};
+export const solarNames={hybrid:'PV + BESS',btm:'BtM'};
+
+export function projectCapital(costs:ProjectCosts,pv:number,mw:number,mwh:number){
+  return pv*costs.pvCapexPerMWp+mw*costs.batteryCapexPerMW+mwh*costs.batteryCapexPerMWh;
+}

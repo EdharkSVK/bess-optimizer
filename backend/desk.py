@@ -20,12 +20,12 @@ class DeskUnavailable(Exception):
 def load_window(zone, start, end):
     url = os.getenv("DESK_PRICE_URL")
     if not url:
-        raise DeskUnavailable("Market Desk is disconnected. Start the linked Docker services or use CSV.")
+        raise DeskUnavailable("Built-in prices are unavailable. Upload a CSV.")
     try:
         with urlopen(f"{url}/prices/{zone}/{start}/{end}", timeout=8) as response:
             return json.load(response)
     except (OSError, ValueError) as exc:
-        raise DeskUnavailable("Cannot read Market Desk. Check the cache and reader, or use CSV.") from exc
+        raise DeskUnavailable("Could not load built-in prices. Retry or upload a CSV.") from exc
 
 
 def desk_study(zone, start, end, extra):
@@ -61,7 +61,7 @@ def desk_study(zone, start, end, extra):
                 errors[day] = f"Incomplete or invalid native delivery grid ({len(rows)} prices)"
             elif hi - lo == 86400:
                 writer.writerows((datetime.fromtimestamp(t, timezone.utc).isoformat(), p) for t, _, p in rows)
-    files = {**extra, "daa": (f"Market Desk {zone}.csv", buf.getvalue().encode())}
+    files = {**extra, "daa": (f"Built-in prices {zone}.csv", buf.getvalue().encode())}
     study = make_study(files, str(TZ), window=(start, end), grid_errors=errors)
     study.preview["desk"] = {
         **{k: data[k] for k in ("zone", "start", "end", "unit", "dataset", "revision", "changed")},

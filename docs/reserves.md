@@ -2,7 +2,7 @@
 
 ## Include reserves in sizing
 
-In **Markets → Ancillary services**, choose **Market Desk** and include individual services, or **Upload CSV** and attach files in the aFRR+, aFRR− and FCR rows. Uploading a file includes that service. Remove it to exclude the service. Leaving all three out runs the energy model alone. To include reserves, supply day-ahead prices without intraday files, use at least 1 MW and select up to 366 calendar days. All sizes use the same effective reserve data.
+In **Markets → Ancillary services**, choose **Use built-in Czech prices** when available and include individual services, or attach CSV files in the aFRR+, aFRR− and FCR rows. Uploading a file includes that service. Remove it to exclude the service. Leaving all three out runs the energy model alone. To include reserves, supply day-ahead prices without intraday files, use at least 1 MW and select up to 366 calendar days. All sizes use the same effective reserve data.
 
 Capacity only is the default. Enable aFRR activation to include calls. Choose **Preview prices & coverage** to inspect energy prices and commitment averages on the same chart. Expand a service's coverage to see incomplete blocks. With aFRR activation enabled, call data is required for a complete block. Running after preview reuses those effective inputs. Changing the source, service selection, delivery window or files invalidates the preview. The run requires at least one complete block per service. Other missing blocks leave the service unavailable while day-ahead trading continues.
 

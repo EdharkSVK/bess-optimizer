@@ -1,23 +1,20 @@
-import { useMemo, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
-import { ChartNoAxesCombined, Play, Settings2 } from 'lucide-react';
-import { btmMetrics } from '../lib/solar';
-import type { BtmDetail, BtmEnergyFlows, BtmMetric, BtmResult, Catalog, Size } from '../lib/solar';
-import { action, defaultBattery, field, money, number, panel, secondary, useSolarJob } from '../lib/solarUi';
-import { BatteryFields, Dispatch, ErrorMessage, JobProgress, NumberField } from './SolarUi';
+import {projectCapital} from '../lib/solar';
+import {useMemo,useState} from 'react';
+import {btmMetrics,type BtmDetail,type BtmEnergyFlows,type BtmMetric,type BtmResult,type SolarSnapshot} from '../lib/solar';
+import {action,field,money,number,secondary,useSolarJob} from '../lib/solarUi';
+import {ErrorMessage,JobProgress} from './SolarUi';
+import {ResultsBar,Metrics,Financing,DispatchPlots} from './SolarResults';
 import BtmEnergyChart from './BtmEnergyChart';
 import BtmEarningsChart from './BtmEarningsChart';
+import Papa from 'papaparse';
+import {download} from '../lib/exports';
 
-const projectFields = [
-  ['pvCapexPerMWp', 'PV CAPEX (EUR/MWp)'], ['batteryCapexPerMW', 'Battery power CAPEX (EUR/MW)'],
-  ['batteryCapexPerMWh', 'Battery energy CAPEX (EUR/MWh)'], ['pvOpexPerMWpYear', 'PV OPEX (EUR/MWp/year)'],
-  ['batteryOpexPerMWhYear', 'Battery OPEX (EUR/MWh/year)'], ['pvLifeYears', 'PV life (years)'],
-  ['batteryLifeYears', 'Battery life (years)'], ['discountRate', 'Discount rate (%)'],
-] as const;
+const panel='size-panel';
+const tabs=['Overview','Consumption','Sizing','Investment','Dispatch','Scenarios'];
 const flowSeries = [
-  { key: 'loadMW', label: 'Site load', color: '#e2e8f0' }, { key: 'pvMW', label: 'PV generation', color: '#fbbf24' },
-  { key: 'pvChargeMW', label: 'PV charging', color: '#c4b5fd' }, { key: 'batteryToLoadMW', label: 'Battery to load', color: '#2dd4bf' },
-  { key: 'importMW', label: 'Grid import', color: '#60a5fa' }, { key: 'exportMW', label: 'Grid export', color: '#fb7185' },
+  { key: 'loadMW', label: 'Site load', color: '#002c5f' }, { key: 'pvMW', label: 'PV generation', color: '#ba6500' },
+  { key: 'pvChargeMW', label: 'PV charging', color: '#6847bc' }, { key: 'batteryToLoadMW', label: 'Battery to load', color: '#077665' },
+  { key: 'importMW', label: 'Grid import', color: '#1759ae' }, { key: 'exportMW', label: 'Grid export', color: '#bd3962' },
 ];
 const energyViews = [
   ['average', 'All-scenario average'], ['range', 'Selected interval'], ['day', 'Exact day'],
@@ -52,21 +49,10 @@ function averageByHour(rows: BtmDetail['rows']): BtmEnergyFlows[] {
   });
 }
 
-function ProfileSelection({ label, options, values, onChange }: {
-  label: string; options: string[]; values: string[] | undefined; onChange: (values: string[] | undefined) => void;
-}) {
-  return <div className="space-y-2">
-    <label className="block text-sm text-slate-300">{label}
-      <select multiple className={`${field} h-28`} value={values ?? options}
-        onChange={e => onChange(Array.from(e.target.selectedOptions, option => option.value))}>
-        {options.map(option => <option key={option}>{option}</option>)}
-      </select>
-    </label>
-    <button type="button" className="text-xs text-sky-300 underline" onClick={() => onChange(undefined)}>Select all</button>
-  </div>;
-}
-
-function BtmResults({ result, id, mode }: { result: BtmResult; id: string; mode: string }) {
+export default function BehindMeter({result,snapshot}:{result:BtmResult;snapshot:SolarSnapshot}){
+  const id=snapshot.run.runId;
+  const mode=snapshot.settings.mode;
+  const [tab,open]=useState('Overview');
   const bestProjectIndex = result.ranking.find(index => result.candidates[index].size !== null);
   // The manual study lists benchmarks first and the user's configuration last.
   const initialCandidate = mode === 'manual' ? result.candidates.length - 1 : bestProjectIndex ?? result.ranking[0];
@@ -107,12 +93,12 @@ function BtmResults({ result, id, mode }: { result: BtmResult; id: string; mode:
   const energyFilename = view === 'average' ? 'btm-energy-all-scenarios.csv'
     : `btm-energy-${view === 'day' ? day : `${periodStart}-to-${periodEnd}`}.csv`;
   const recommendation = result.candidates[result.ranking[0]];
-  const bestProject = bestProjectIndex === undefined ? undefined : result.candidates[bestProjectIndex];
+
   const annualColumns: BtmMetric[] = ['baselineBill', 'importCost', 'exportReceipts', 'wear',
     ...(result.costsIncluded ? ['annualizedCapex', 'fixedOpex'] as const : []),
     'netSavings', 'peakImportMW', 'peakExportMW'];
   const selectedScenario = result.candidates[candidate].scenarios.find(row => row.year === year && row.site === site)!;
-  const format = (key: BtmMetric, value: number) => ['baselineBill', 'importCost', 'exportReceipts', 'wear',
+  const format = (key: BtmMetric, value: number) => ['baselineBill', 'importCost', 'exportReceipts', 'wear', 'batteryBenefit',
     'annualizedCapex', 'fixedOpex', 'netSavings'].includes(key) ? money(value) : number(value);
 
   function inspect() {
@@ -132,34 +118,67 @@ function BtmResults({ result, id, mode }: { result: BtmResult; id: string; mode:
     setDate(next.toISOString().slice(0, 10));
   }
 
-  return <div className="space-y-5">
-    <section className={`${panel} space-y-4`}>
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div><h3 className="text-lg font-semibold">Study summary</h3>
-          <p className="text-sm text-slate-400">{result.scenarioCount} independent scenarios · {result.years.length} weather {result.years.length === 1 ? 'year' : 'years'} × {result.sites.length} site shapes</p></div>
-        {!result.costsIncluded && <span className="text-xs text-amber-200">Operating savings before project costs</span>}
-      </div>
-      <nav aria-label="Study result sections" className="flex flex-wrap gap-2">
-        <a className={secondary} href="#btm-earnings">Earnings</a>
-        <a className={secondary} href="#btm-dispatch">Dispatch</a>
-        <a className={secondary} href="#btm-annual-details">Annual details</a>
-      </nav>
-      <p className="text-sm text-slate-400">
-        {result.setup.technology === 'industrial' ? 'Industrial rooftop' : 'Residential rooftop'} · {number(result.setup.annualLoadMWh)} MWh/year
-        · {number(result.setup.importTariff)} EUR/MWh import · {number(result.setup.exportTariff)} EUR/MWh export
-        {result.setup.exportLimitMW !== null && ` · ${number(result.setup.exportLimitMW)} MW export limit`}
-      </p>
-      {mode === 'sizing' && (recommendation.size ?
-        <p className="rounded-lg bg-emerald-400/10 p-3 text-sm text-emerald-200">
-          Best tested size · {recommendation.label} · {recommendation.size.pvMWp} MWp PV / {recommendation.size.batteryMW} MW / {recommendation.size.batteryMWh} MWh · {money(recommendation.summary.netSavings.median)} median net annual savings
-        </p> :
-        <div className="space-y-1 rounded-lg bg-amber-400/10 p-3 text-sm text-amber-100">
-          <p>Grid only ranks first at {money(0)} median net annual savings. The study measures each configuration against this baseline.</p>
-          {bestProject && <p>Best tested project · {bestProject.label} · {money(bestProject.summary.netSavings.median)} median net annual savings</p>}
-        </div>)}
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-sm text-slate-300">Inspect configuration<select className={field} value={candidate}
-          onChange={e => setCandidate(Number(e.target.value))}>{result.candidates.map((item, index) => <option key={item.label} value={index}>{item.label}</option>)}</select></label>
+  const current=result.candidates[candidate];
+  const costs=snapshot.settings.costs;
+  const row=selectedScenario;
+  const {annualLoadMWh,importTariff,exportTariff}=result.setup;
+  const project=current.size;
+  const matching=(i:number)=>result.candidates[i].scenarios.find(d=>d.year===year&&d.site===site)!;
+  const fraction=(a:number,b:number)=>b?number(100*a/b,1)+'%':'—';
+  const selfSufficiency=fraction(annualLoadMWh-row.importedMWh,annualLoadMWh);
+  const selfUse=fraction(row.directMWh+row.pvChargeMWh,row.pvMWh);
+  const scope=site+' · '+year;
+  const comparison=<section className="size-panel space-y-3">
+    <div className="row-line"><h2>System comparison</h2><span className="sub">{scope} · {costs?'After project costs':'Before project costs'}</span></div>
+    <div className="overflow-auto"><table className="case-table"><thead><tr>
+      {['Configuration','Net electricity bill','Annual savings','Self-sufficiency','Installed CAPEX','Battery benefit'].map(k=><th key={k}>{k}</th>)}
+    </tr></thead><tbody>{result.candidates.map((item,i)=>{
+      const r=matching(i),v=item.size;
+      return <tr key={i} className={candidate===i?'emphasis':''}><th><button disabled={detail.busy} className="text-action" onClick={()=>setCandidate(i)}>{item.label}</button>
+        {v&&<small className="block">{v.pvMWp} MWp · {v.batteryMW} MW / {v.batteryMWh} MWh</small>}</th>
+        <td>{money(r.importCost-r.exportReceipts)}</td><td>{money(r.netSavings)}</td>
+        <td>{fraction(annualLoadMWh-r.importedMWh,annualLoadMWh)}</td>
+        <td>{v&&costs?money(projectCapital(costs,v.pvMWp,v.batteryMW,v.batteryMWh)):'—'}</td>
+        <td>{v?.batteryMW?money(r.batteryBenefit):'—'}</td></tr>;
+    })}</tbody></table></div>
+    <p className="sub">Battery benefit compares annual savings with PV alone at the same installed MWp. Net bill includes export receipts.</p>
+  </section>;
+  return <div className="space-y-4">
+    <ResultsBar tabs={tabs} active={tab} open={open}>
+      <label>Configuration <select disabled={detail.busy} value={candidate} onChange={e=>setCandidate(+e.target.value)}>
+        {result.candidates.map((c,i)=><option key={i} value={i}>{c.label}</option>)}</select></label>
+      <label>Weather year <select disabled={detail.busy} value={year} onChange={e=>{setYear(+e.target.value);setFrom('');setTo('');setDate('');}}>
+        {result.years.map(y=><option key={y}>{y}</option>)}</select></label>
+      <label>Consumption <select disabled={detail.busy} value={site} onChange={e=>setSite(e.target.value)}>
+        {result.sites.map(k=><option key={k}>{k}</option>)}</select></label>
+      <button className="text-action ml-auto" onClick={()=>download('btm-scenarios.csv',Papa.unparse(current.scenarios))}>Export scenarios CSV</button>
+    </ResultsBar>
+    {tab==='Overview'&&<>
+      <section className="recommendation"><div><span>{current.label} · {scope}</span>
+        <strong>{project?project.pvMWp+' MWp · '+project.batteryMW+' MW / '+project.batteryMWh+' MWh':'Grid only'}</strong>
+        <small>{number(annualLoadMWh)} MWh/year · Import {importTariff} €/MWh · Export {exportTariff} €/MWh</small></div>
+        <div><span>Net electricity bill</span><strong>{money(row.importCost-row.exportReceipts)}</strong></div>
+        <div><span>{costs?'Net annual savings':'Operating savings'}</span><strong>{money(row.netSavings)}</strong></div>
+        <button className="outline-action" onClick={()=>open('Dispatch')}>Inspect dispatch</button>
+      </section>
+      <Metrics items={[[ 'Grid-only bill',money(row.baselineBill)],['Bill reduction',money(row.baselineBill-row.importCost+row.exportReceipts)],
+        ['Battery benefit',project?.batteryMW?money(row.batteryBenefit):'—'],['Self-sufficiency',selfSufficiency]]}/>
+      {comparison}
+      <p className="sub">{snapshot.profiles.pv?.filename??'Czech PV · '+result.setup.technology} · {snapshot.profiles.load?.filename??'German industrial examples'} · {result.scenarioCount} {result.scenarioCount===1?'scenario':'scenarios'}</p>
+      <BtmEarningsChart earnings={current.earnings} annualMedian={current.summary.netSavings.median} label={current.label+' · All scenarios'}/>
+    </>}
+    {tab==='Consumption'&&<>
+      <Metrics items={[[ 'Annual load',number(annualLoadMWh)+' MWh'],['Self-consumption',selfUse],['Self-sufficiency',selfSufficiency],
+        ['Peak import',number(row.peakImportMW)+' MW'],['Grid imports',number(row.importedMWh)+' MWh'],['Grid exports',number(row.exportedMWh)+' MWh'],
+        ['Peak export',number(row.peakExportMW)+' MW'],['Curtailed PV',number(row.curtailedMWh)+' MWh']]}/>
+      <p className="sub">Self-consumption includes PV used on site and sent to storage. Self-sufficiency measures consumption served without imports.</p>
+      <section className="size-panel"><BtmEnergyChart flows={current.averageDay} filename="btm-typical.csv" hourlyBars profile={current.label+' · All-scenario average'}/></section>
+    </>}
+    {tab==='Investment'&&(project?<Financing costs={costs} pv={project.pvMWp} mw={project.batteryMW} mwh={project.batteryMWh}
+      label={scope} annual capital={row.annualizedCapex} opex={row.fixedOpex} net={row.netSavings}/>:<p className="notice">Grid only has no investment. Choose a project above.</p>)}
+    {tab==='Scenarios'&&<section className="size-panel space-y-4">
+      <h2>{current.label} · {result.scenarioCount} {result.scenarioCount===1?'scenario':'scenarios'}</h2>
+      <div>
         <label className="text-sm text-slate-300">Inspect metric<select className={field} value={metric}
           onChange={e => setMetric(e.target.value as BtmMetric)}>{Object.entries(btmMetrics).map(([key, text]) => <option key={key} value={key}>{text}</option>)}</select></label>
       </div>
@@ -168,9 +187,14 @@ function BtmResults({ result, id, mode }: { result: BtmResult; id: string; mode:
           <dt className="text-xs capitalize text-slate-400">{key}</dt><dd className="mt-1 font-semibold tabular-nums">{format(metric, result.candidates[candidate].summary[metric][key])}</dd>
         </div>)}
       </dl>
-    </section>
-    <BtmEarningsChart earnings={result.candidates[candidate].earnings}
-      annualMedian={result.candidates[candidate].summary.netSavings.median} label={result.candidates[candidate].label} />
+      <div className="overflow-auto max-h-96"><table className="case-table">
+        <thead><tr><th>Weather</th><th>Consumption</th><th>{btmMetrics[metric]}</th><th>Annual savings</th></tr></thead>
+        <tbody>{current.scenarios.map(r=><tr key={r.year+r.site}><th>
+          <button className="text-action" disabled={detail.busy} onClick={()=>{setYear(r.year);setSite(r.site);open('Overview');}}>{r.year}</button></th>
+          <td>{r.site}</td><td>{format(metric,r[metric])}</td><td>{money(r.netSavings)}</td></tr>)}</tbody>
+      </table></div>
+    </section>}
+    {tab==='Dispatch'&&<>
     <section id="btm-dispatch" className={`${panel} scroll-mt-16 space-y-4 lg:scroll-mt-4`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -191,10 +215,6 @@ function BtmResults({ result, id, mode }: { result: BtmResult; id: string; mode:
           </select>
         </label>}
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto] sm:items-end">
-          <label className="text-sm text-slate-300">Weather year<select className={field} value={year} onChange={e => {
-            setYear(Number(e.target.value)); setFrom(''); setTo(''); setDate('');
-          }}>{result.years.map(y => <option key={y}>{y}</option>)}</select></label>
-          <label className="text-sm text-slate-300">Industrial load<select className={field} value={site} onChange={e => setSite(e.target.value)}>{result.sites.map(s => <option key={s}>{s}</option>)}</select></label>
           {view === 'day' ? <label className="text-sm text-slate-300">Date (UTC)<input className={field} type="date" min={firstDate} max={lastDate}
             value={day} onChange={e => setDate(e.target.value)} /></label> : <>
             <label className="text-sm text-slate-300">From (UTC)<input className={field} type="date" min={firstDate} max={periodEnd}
@@ -215,11 +235,19 @@ function BtmResults({ result, id, mode }: { result: BtmResult; id: string; mode:
       </>}
       {flows && flows.length > 0 && <BtmEnergyChart flows={flows} filename={energyFilename}
         profile={`${result.candidates[candidate].label} · ${energyProfile}`} hourlyBars={view !== 'day'} />}
-      {view !== 'average' && dispatch && <details className="border-t border-white/10 pt-3">
-        <summary className="cursor-pointer text-sm text-slate-300">Full-year dispatch and CSV</summary>
-        <div className="mt-3"><Dispatch key={detail.id} rows={dispatch} series={flowSeries} filename="btm-dispatch.csv" pageSize={168} /></div>
-      </details>}
     </section>
+      {view!=='average'&&dispatch&&validPeriod&&<DispatchPlots
+        rows={view==='day'?dispatch.filter(r=>r.datetime.startsWith(day)):Array.from({length:24},(_,i)=>{
+          const rows=dispatch.filter(r=>r.datetime.slice(0,10)>=periodStart&&r.datetime.slice(0,10)<=periodEnd&&Number(r.datetime.slice(11,13))===i);
+          const mean=(key:string)=>rows.reduce((v,r)=>v+Number(r[key]),0)/rows.length;
+          return {datetime:'2000-01-01T'+String(i).padStart(2,'0')+':00:00',...Object.fromEntries([...flowSeries.map(f=>f.key),'socMWh'].map(k=>[k,mean(k)]))};
+        })} flows={flowSeries} filename="btm-dispatch.csv" clock={view==='day'?day+' UTC':'Average by hour · UTC'}/>}
+      {dispatch&&view!=='average'&&<button className="outline-action" onClick={()=>download('btm-annual-dispatch.csv',Papa.unparse(dispatch))}>Export full-year dispatch</button>}
+    </>}
+    {tab==='Sizing'&&<>
+    {mode==='sizing'&&<section className="recommendation"><div><span>Highest median savings</span><strong>{recommendation.label}</strong></div>
+      <div><span>Annual net savings</span><strong>{money(recommendation.summary.netSavings.median)}</strong></div></section>}
+    {comparison}
     <section id="btm-annual-details" className={`${panel} scroll-mt-16 space-y-3 lg:scroll-mt-4`}>
       <h3 className="text-lg font-semibold">Annual details</h3>
       <div className="overflow-auto"><table className="w-full min-w-[500px] text-sm">
@@ -236,167 +264,6 @@ function BtmResults({ result, id, mode }: { result: BtmResult; id: string; mode:
       </table></div>
       <p className="text-xs text-slate-400">The median net annual savings is the sizing result. The other columns show scenario means.</p>
     </section>
-  </div>;
-}
-
-export default function BehindMeter({ catalog }: { catalog: Catalog }) {
-  const [technology, setTechnology] = useState<'industrial' | 'residential'>('industrial');
-  const [mode, setMode] = useState<'manual' | 'sizing'>('manual');
-  const [runMode, setRunMode] = useState(mode);
-  const [annualLoadMWh, setAnnualLoad] = useState('');
-  const [importTariff, setImportTariff] = useState('');
-  const [exportTariff, setExportTariff] = useState('');
-  const [exportLimitMW, setExportLimit] = useState('');
-  const [battery, setBattery] = useState(defaultBattery);
-  const [includeCosts, setIncludeCosts] = useState(false);
-  const [costs, setCosts] = useState<Record<string, string>>({ pvLifeYears: '25', batteryLifeYears: '15', discountRate: '8' });
-  const [manual, setManual] = useState<Size>({ pvMWp: '1', batteryMW: '1', batteryMWh: '4' });
-  const [sizing, setSizing] = useState<Size[]>([{ pvMWp: '1', batteryMW: '0', batteryMWh: '0' }, { pvMWp: '1', batteryMW: '1', batteryMWh: '4' }]);
-  const [years, setYears] = useState<string[]>();
-  const [sites, setSites] = useState<string[]>();
-  const [mobileView, setMobileView] = useState<'setup' | 'results'>('setup');
-  const setupHeading = useRef<HTMLHeadingElement>(null);
-  const resultsHeading = useRef<HTMLHeadingElement>(null);
-  const job = useSolarJob<BtmResult>();
-  const sizes = mode === 'manual' ? [manual] : sizing;
-  const hasBattery = sizes.some(size => Number(size.batteryMW) > 0);
-  const invalidBatterySizes = sizes.map(({ batteryMW, batteryMWh }) =>
-    batteryMW !== '' && batteryMWh !== '' && (Number(batteryMW) === 0) !== (Number(batteryMWh) === 0));
-  const hasInvalidBatterySize = invalidBatterySizes.includes(true);
-  const haveData = catalog.years.length > 0 && catalog.loadSites.length > 0;
-  const scenarioCount = (years?.length ?? catalog.years.length) * (sites?.length ?? catalog.loadSites.length);
-  const showCosts = mode === 'sizing' || includeCosts;
-
-  function showMobileView(view: 'setup' | 'results') {
-    setMobileView(view);
-    const heading = view === 'setup' ? setupHeading : resultsHeading;
-    requestAnimationFrame(() => {
-      heading.current?.focus({ preventScroll: true });
-      heading.current?.scrollIntoView({ block: 'start' });
-    });
-  }
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    if (hasInvalidBatterySize) return;
-    setRunMode(mode);
-    showMobileView('results');
-    void job.start('/api/btm/runs', {
-      technology, mode, annualLoadMWh: Number(annualLoadMWh), importTariff: Number(importTariff),
-      exportTariff: Number(exportTariff), exportLimitMW: exportLimitMW === '' ? null : Number(exportLimitMW),
-      battery: hasBattery ? battery : undefined, years: years?.map(Number), sites,
-      sizes: sizes.map(size => Object.fromEntries(Object.entries(size).map(([key, value]) => [key, Number(value)]))),
-      costs: showCosts ? Object.fromEntries(projectFields.map(([key]) => [key, Number(costs[key]) / (key === 'discountRate' ? 100 : 1)])) : null,
-    });
-  }
-
-  function changeSize(index: number, key: keyof Size, value: string) {
-    if (mode === 'manual') setManual({ ...manual, [key]: value });
-    else setSizing(sizing.map((size, i) => i === index ? { ...size, [key]: value } : size));
-  }
-
-  return <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-12 lg:gap-7">
-    <div role="group" aria-label="BtM study workspace"
-      className="sticky top-0 z-10 grid grid-cols-2 gap-1 rounded-lg border border-white/10 bg-slate-900 p-1 lg:hidden">
-      {([['setup', 'Parameters'], ['results', 'Results']] as const).map(([key, label]) =>
-        <button type="button" key={key} aria-pressed={mobileView === key} onClick={() => showMobileView(key)}
-          className={`rounded-md px-3 py-2 text-sm font-medium ${mobileView === key ? 'bg-sky-400/15 text-sky-100' : 'text-slate-400 hover:bg-white/5'}`}>
-          {label}
-        </button>)}
-    </div>
-    <aside aria-label="BtM parameters" className={`min-w-0 lg:col-span-4 xl:col-span-3 ${mobileView === 'setup' ? '' : 'hidden lg:block'}`}>
-      <form className="space-y-5" onSubmit={submit}>
-        {!haveData && <p className={`${panel} text-sm text-amber-200`}>The study needs the local Czech solar and German industrial load profiles.</p>}
-        <fieldset className="min-w-0 space-y-4 disabled:opacity-60" disabled={job.busy || !haveData}>
-          <section className={`${panel} space-y-4`}>
-            <div>
-              <h2 ref={setupHeading} tabIndex={-1} className="flex scroll-mt-16 items-center gap-2 font-semibold focus:outline-none"><Settings2 size={18} className="text-sky-400" aria-hidden="true" />Study parameters</h2>
-              <p className="mt-1 text-xs text-slate-400">Hourly PV self-consumption and solar-only battery charging.</p>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
-              <label className="text-sm text-slate-300">Study mode
-                <select className={field} value={mode} onChange={e => setMode(e.target.value as typeof mode)}>
-                  <option value="manual">Manual size</option>
-                  <option value="sizing">Size comparison</option>
-                </select>
-              </label>
-              <label className="text-sm text-slate-300">PV technology
-                <select className={field} value={technology} onChange={e => setTechnology(e.target.value as typeof technology)}>
-                  <option value="industrial">Industrial rooftop</option>
-                  <option value="residential">Residential rooftop</option>
-                </select>
-              </label>
-              <NumberField label="Annual site consumption (MWh)" value={annualLoadMWh} min={.000001} onChange={setAnnualLoad} />
-              <NumberField label="Import tariff (EUR/MWh)" value={importTariff} onChange={setImportTariff} />
-              <NumberField label="Export tariff (EUR/MWh)" value={exportTariff} onChange={setExportTariff} />
-              <NumberField label="Optional export limit (MW)" value={exportLimitMW} onChange={setExportLimit} required={false} />
-            </div>
-          </section>
-          <section className={`${panel} space-y-3`}>
-            <h3 className="font-medium">{mode === 'manual' ? 'System size' : 'Candidate sizes'}</h3>
-            {mode === 'sizing' && <p className="text-xs text-slate-400">Enter the sizes you want to compare against grid-only supply.</p>}
-            <p className="text-xs text-slate-400">For PV only, use zero for both battery dimensions.</p>
-            {sizes.map((size, index) => <div key={index}
-              className={`grid items-end gap-3 sm:grid-cols-3 lg:grid-cols-1 ${mode === 'sizing' ? 'rounded-lg border border-white/10 p-3' : ''}`}>
-              <NumberField label={mode === 'manual' ? 'PV capacity (MWp)' : `Candidate ${index + 1} PV (MWp)`}
-                value={size.pvMWp} min={.000001} onChange={v => changeSize(index, 'pvMWp', v)} />
-              <NumberField label="Battery power (MW)" value={size.batteryMW} onChange={v => changeSize(index, 'batteryMW', v)} />
-              <NumberField label="Usable battery energy (MWh)" value={size.batteryMWh} onChange={v => changeSize(index, 'batteryMWh', v)} />
-              {invalidBatterySizes[index] && <p role="alert" className="text-xs text-rose-200 sm:col-span-3 lg:col-span-1">
-                Set battery power and usable energy both to zero or both above zero.
-              </p>}
-              {mode === 'sizing' && sizing.length > 1 && <button type="button" className={secondary}
-                onClick={() => setSizing(sizing.filter((_, i) => i !== index))}>Remove</button>}
-            </div>)}
-            {mode === 'sizing' && <button type="button" className={secondary} disabled={sizing.length >= 12}
-              onClick={() => setSizing([...sizing, { pvMWp: '1', batteryMW: '0', batteryMWh: '0' }])}>Add candidate</button>}
-            {hasBattery && <details className="border-t border-white/10 pt-3">
-              <summary className="cursor-pointer text-sm font-medium">Battery efficiency, wear and daily throughput</summary>
-              <div className="mt-3 grid gap-3 sm:grid-cols-3 lg:grid-cols-1">
-                <BatteryFields value={battery} setValue={setBattery} dimensions={false} />
-              </div>
-              <p className="mt-2 text-xs text-slate-400">Leave the daily cycle limit blank for unlimited cycling. Zero disables cycling.</p>
-            </details>}
-          </section>
-          <section className={`${panel} space-y-4`}>
-            <h3 className="font-medium">Scenarios and costs</h3>
-            {mode === 'manual' && <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={includeCosts} onChange={e => setIncludeCosts(e.target.checked)} /> Include project costs
-            </label>}
-            {showCosts && <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
-              {projectFields.map(([key, text]) => <NumberField key={key} label={text} value={costs[key] ?? ''} min={key.endsWith('Years') ? 1 : 0}
-                max={key === 'discountRate' || key.endsWith('Years') ? 100 : undefined} onChange={v => setCosts({ ...costs, [key]: v })} />)}
-            </div>}
-            <details className="border-t border-white/10 pt-4">
-              <summary className="cursor-pointer text-sm font-medium">Scenario selection · {scenarioCount} combinations</summary>
-              <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
-                <ProfileSelection label="Czech weather years" options={catalog.years.map(String)} values={years} onChange={setYears} />
-                <ProfileSelection label="German industrial load shapes" options={catalog.loadSites} values={sites} onChange={setSites} />
-              </div>
-              <p className="mt-3 text-xs text-slate-400">{catalog.loadSource.notes} <a className="text-sky-300 underline" href={catalog.loadSource.url}
-                target="_blank" rel="noreferrer">{catalog.loadSource.name}</a> · {catalog.loadSource.license}.</p>
-            </details>
-          </section>
-          <button className={`${action} flex w-full items-center justify-center gap-2`} type="submit" disabled={!scenarioCount || hasInvalidBatterySize}>
-            <Play size={16} aria-hidden="true" />{job.busy ? 'Calculating…' : `Run ${mode === 'sizing' ? 'size comparison' : 'BtM study'}`}
-          </button>
-        </fieldset>
-      </form>
-    </aside>
-    <section aria-labelledby="btm-study-results" className={`min-w-0 space-y-5 lg:col-span-8 xl:col-span-9 ${mobileView === 'results' ? '' : 'hidden lg:block'}`}>
-      <h2 ref={resultsHeading} id="btm-study-results" tabIndex={-1}
-        className="scroll-mt-16 text-xl font-semibold focus:outline-none lg:scroll-mt-4">Behind-the-meter results</h2>
-      {job.busy && <div className={panel}><JobProgress state={job.state} busy={job.busy} unit="scenarios" /></div>}
-      <ErrorMessage error={job.error} />
-      {job.result ? <BtmResults key={job.id} result={job.result} mode={runMode} id={job.id} /> :
-        !job.busy && !job.error && <div className={`${panel} flex min-h-64 items-center justify-center text-center`}>
-          <div>
-            <ChartNoAxesCombined size={36} className="mx-auto mb-3 text-sky-400" aria-hidden="true" />
-            <p className="text-lg font-medium text-slate-200">Run a study to explore the results</p>
-            <p className="mt-2 max-w-sm text-sm text-slate-400">Set your tariffs and system size, then compare earnings and hourly dispatch.</p>
-            <button type="button" className={`${secondary} mt-4 lg:hidden`} onClick={() => showMobileView('setup')}>Set parameters</button>
-          </div>
-        </div>}
-    </section>
+    </>}
   </div>;
 }

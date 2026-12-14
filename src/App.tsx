@@ -1,3 +1,5 @@
+import {Sources,offline} from './lib/sources';
+import type {SaveSolar,SolarKind,SolarSnapshot} from './lib/solar';
 import { useRef, useEffect, useState } from 'react';
 import { BatteryCharging, Play, X, Save, SlidersHorizontal, ArrowRight, Check, ChevronLeft } from 'lucide-react';
 import { ApiError, request, validateStudy } from './lib/api';
@@ -34,9 +36,19 @@ const initialSearch:SearchInputs={stepMW:1,budget:NaN,costs:{...blank,mode:'para
 const initial = {zone:'CZ', start:presets[0][1], end:presets[0][2]};
 
 const defaults:Operation={minimum:0,maximum:100,target:50,carry:false};
-const emptyOptions:ReserveOptions={services:[],source:'cz',calls:false,blockMinutes:240};
+const emptyOptions:ReserveOptions={services:[],source:'csv',calls:false,blockMinutes:240};
 
 function App() {
+  const [sources,connect]=useState(offline);
+  const solarSave=useRef<((value:SaveSolar)=>void)|null>(null);
+  const guards=useRef<Partial<Record<SolarKind,()=>boolean>>>({});
+  const [sessions,setSessions]=useState<Partial<Record<SolarKind,{id:number;value?:SolarSnapshot}>>>({});
+  function showSolar(kind:SolarKind,value?:SolarSnapshot){
+    if(!value&&guards.current[kind]?.()===false)return;
+    if(!value)saveSetup('flexoptima.v16.'+kind);
+    setSessions(old=>({...old,[kind]:{id:(old[kind]?.id??0)+1,value}}));
+    go(kind);window.scrollTo({top:0});
+  }
   const [step,move]=useState(0);
   const [withCosts,includeCosts]=useState(false);
   const [priceFiles,setPriceFiles]=useState<ReserveFiles>({});
@@ -136,7 +148,7 @@ function App() {
   }
   function restoreDraft(d:SetupDraft){
     invalidate();applySettings(d);restoreOptions(d.options.source==='csv'?{...d.options,services:[]}:d.options);setIntervals(d.intervals);
-    setFiles({});requireFiles(d.required);setLinked(d.linked);setPeriod(d.period);
+    setFiles({});requireFiles(d.required);setLinked(d.linked&&sources.configured);setPeriod(d.period);
     setTimezone(d.timezone);setProduct(d.product);remember(undefined);navigate(0);
   }
   function finishDraft(){
@@ -161,7 +173,8 @@ function App() {
     auto(false);configure(initialSearch);setSetup(false);setParams(original);setCompare(true);setSizes('1, 2, 4');
     setFiles({});setLinked(true);setPeriod(initial);setTimezone('Europe/Prague');setProduct('auto');
     go('standalone');analysis.reset();invalidate();setSaving(false);setDraft(false);setWorking(true);
-    request<{configured:boolean}>('/api/desk').then(async status=>{
+    request<typeof offline>('/api/desk').then(async status=>{
+      connect(status);
       if(!status.configured){setLinked(false);setOptions({...emptyOptions,source:'csv'});return;}
       setStudy(await validateStudy({},'Europe/Prague','auto',initial));
     }).catch(e=>setError(e.message)).finally(()=>setWorking(false));
@@ -169,6 +182,8 @@ function App() {
   }
   useEffect(() => {
     let disposed = false;
+    const statusRequest=request<typeof offline>('/api/desk').catch(()=>offline);
+    void statusRequest.then(status=>{if(!disposed)connect(status);});
     const resume=sessionStorage.getItem(activeKey);
     if(resume){
       const {id,stress,costs,name}=JSON.parse(resume);
@@ -181,7 +196,7 @@ function App() {
         .finally(()=>{if(!disposed)setWorking(false);});
       return ()=>{disposed=true;};
     }
-    request<{configured: boolean}>('/api/desk').then(async status => {
+    statusRequest.then(async status => {
       if (disposed) return;
       if (!status.configured) { setLinked(false);setOptions({...emptyOptions,source:'csv'}); return; }
       const preview = await validateStudy({}, 'Europe/Prague', 'auto', initial);
@@ -247,6 +262,7 @@ function App() {
     finishDraft();setDraft(false);setError('');setSetup(false);
   }
   function changeFile(market: Market, file?: File) {
+    if(market==='daa')setLinked(false);
     invalidate(); setFiles(old => { const next = { ...old }; if (file) next[market] = file; else delete next[market]; return next; });
   }
   function changeBattery(key: keyof BessParameters, value: number | null) { resetRun(); setParams(old => ({ ...old, [key]: value })); }
@@ -314,7 +330,7 @@ function App() {
           if(state.result?.joint){
             showPreview(undefined);replace(false);setOptions(state.result.joint.config);
           }
-          else restoreOptions({...emptyOptions,source:linked?'cz':'csv'});
+          else restoreOptions({...emptyOptions,source:'csv'});
           setRun(state);setCompleted(study);analysis.changeMonth('');setSavedName('');setDraft(false);
         }
         if (state.status === 'completed') { setSetup(false); window.scrollTo({top:0}); }
@@ -352,9 +368,10 @@ function App() {
   const dates=coverage ? [...coverage.includedDates,...coverage.excludedDates.map(d=>d.date)].sort() : [];
   const title=coverage?.desk ? zones[coverage.desk.zone as keyof typeof zones] : 'CSV';
   const dateRange=dates.length ? dates[0]+' – '+dates[dates.length-1] : '';
-  return <SolarWorkspaces study={visibleStudy} reserves={showResults?result?.joint:inputs} workspace={workspace} go={go} create={create}
+  return <Sources.Provider value={sources}><SolarWorkspaces sessions={sessions} guards={guards} fresh={showSolar} solarSave={solarSave} study={visibleStudy} reserves={showResults?result?.joint:inputs} workspace={workspace} go={go} create={create}
     library={<StudyLibrary disabled={busy||analysis.actions.running} canSave={analysis.valid} costs={analysis.costs} saveRef={saveRef}
-      allowOpen={allowOpen} runId={showResults&&hasData?run?.runId:undefined} name={savedName||title+' '+dateRange}
+      solarSave={solarSave} openSolar={value=>showSolar(value.kind,value)}
+      allowOpen={kind=>kind?(guards.current[kind]?.()??true):allowOpen()} runId={showResults&&hasData?run?.runId:undefined} name={savedName||title+' '+dateRange}
       onOpen={restore} onSave={name=>{setSavedName(name);markSaved(version);}}/>}>
     <main className="flex-study max-w-[1440px] mx-auto px-4 sm:px-7 py-5">
       <div className="study-heading">
@@ -397,12 +414,9 @@ function App() {
         <div className="space-y-4 min-w-0">
         {step===0&&<section className="size-panel space-y-4">
           <div className="row-line"><h2>Market prices</h2>
-            {!frozen&&<div className="source-toggle">{[true,false].map(desk=><button key={String(desk)} disabled={busy}
-              aria-pressed={linked===desk} onClick={()=>{
-                if(desk===linked)return;
-                invalidate();setLinked(desk);setFiles({});
-                if(!joint)restoreOptions({...emptyOptions,source:desk?'cz':'csv'});
-              }}>{desk?'Market Desk':'Upload CSV'}</button>)}</div>}
+            {!frozen&&sources.configured&&!linked&&<button className="text-action" disabled={busy} onClick={()=>{
+              invalidate();setLinked(true);setFiles(({ida,idc})=>({...(ida?{ida}:{}),...(idc?{idc}:{})}));
+            }}>Use built-in day-ahead</button>}
           </div>
           <p className="sub">Included datasets enter the calculation. Upload a CSV to include it, or remove it to exclude it.</p>
           {needed.length>0&&<div className="notice">Reattach {needed.map(k=>marketLabels[k as keyof typeof marketLabels]??k).join(', ')}.
@@ -410,7 +424,7 @@ function App() {
           <fieldset disabled={busy} className="space-y-4 min-w-0">
           {frozen&&study?<div className="space-y-3">
             <div className="row-line"><strong>{title} · {dateRange}</strong>
-              <button className="outline-action" onClick={invalidate}>Change price source</button></div>
+              <button className="outline-action" onClick={()=>{invalidate();setLinked(linked&&sources.configured);}}>Change price source</button></div>
             <div className="dataset-list">{study.preview.markets.map(m=><DatasetRow key={m} market={m} included locked source="Saved prices"/>)}</div>
             <p className="sub">Changing the source requires reattaching uploaded prices.</p>
           </div>:<>
@@ -430,7 +444,7 @@ function App() {
                 }}>{label}</button>)}</div>
               </div>}
             <div className="dataset-list">
-              {markets.map(m=>linked&&m==='daa'?<DatasetRow key={m} market={m} included locked source="Market Desk"/>:
+              {markets.map(m=>linked&&m==='daa'?<DatasetRow key={m} market={m} included source="Built-in prices" choose={file=>changeFile(m,file)}/>:
                 <DatasetRow key={m} market={m} included={!!files[m]} file={files[m]} choose={file=>changeFile(m,file)}/>)}
             </div>
             {!linked&&<details className="form-extra">
@@ -582,6 +596,6 @@ function App() {
       </div>
       <footer className="study-note">Perfect foresight · The separate Reserves backtest uses a daily 50% target. Margins exclude trading fees and capital costs. The Investment tab uses your project assumptions. Save a copy before leaving. Unsaved runs expire after one hour.</footer>
     </main>
-  </SolarWorkspaces>;
+  </SolarWorkspaces></Sources.Provider>;
 }
 export default App;

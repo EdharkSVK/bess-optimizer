@@ -116,4 +116,6 @@ def replay_load(hourly, year, annual_mwh):
     extra = (31 + 28) * 24
     if year_hours(year) > len(hourly):
         hourly = np.concatenate((hourly[:extra], hourly[extra - 24:extra], hourly[extra:]))
+    elif year_hours(year) < len(hourly):
+        hourly = np.concatenate((hourly[:extra], hourly[extra + 24:]))
     return hourly * (annual_mwh / hourly.sum())

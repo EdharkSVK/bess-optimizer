@@ -1,166 +1,108 @@
-import { useState } from 'react';
-import type { FormEvent } from 'react';
-import { validateStudy } from '../lib/api';
-import type { Catalog, Detail, HybridResult } from '../lib/solar';
-import { markets } from '../types';
-import type { Market, StudyPreview } from '../types';
-import { action, defaultBattery, field, money, number, panel, secondary, useSolarJob } from '../lib/solarUi';
-import { BatteryFields, Dispatch, ErrorMessage, JobProgress, NumberField } from './SolarUi';
-import ValidationReport from './ValidationReport';
+import {projectCapital} from '../lib/solar';
+import {useState} from 'react';
+import Papa from 'papaparse';
+import {marketColors,marketLabels,markets} from '../types';
+import type {SolarSnapshot,HybridResult,Detail} from '../lib/solar';
+import {number,useSolarJob} from '../lib/solarUi';
+import {money} from '../lib/screen';
+import {download} from '../lib/exports';
+import {DispatchPlots,Financing,Metrics,Plot,ResultsBar} from './SolarResults';
+import MarketPreview from './MarketPreview';
 
-const labels = { daa: 'Day-ahead auction', ida: 'Intraday auction', idc: 'Intraday continuous (ID1)' };
-const series = [
-  { key: 'pvMW', label: 'PV generation', color: '#fbbf24' }, { key: 'pvExportMW', label: 'Direct PV export', color: '#fb923c' },
-  { key: 'pvChargeMW', label: 'PV charging', color: '#c4b5fd' }, { key: 'gridChargeMW', label: 'Grid charging', color: '#60a5fa' },
-  { key: 'dischargeMW', label: 'Battery discharge', color: '#2dd4bf' }, { key: 'curtailMW', label: 'PV curtailment', color: '#fb7185' },
+const flows=[
+  {key:'pvMW',label:'PV generation',color:'#ba6500'},{key:'pvExportMW',label:'Direct export',color:'#137a73'},
+  {key:'pvChargeMW',label:'PV charging',color:'#6847bc'},{key:'gridChargeMW',label:'Grid charging',color:'#1759ae'},
+  {key:'dischargeMW',label:'Discharge',color:'#bd3962'},{key:'curtailMW',label:'Curtailment',color:'#627489'}
 ];
-
-function HybridResults({ result, id }: { result: HybridResult; id: string }) {
-  const [year, setYear] = useState(result.years.at(-1)!.year);
-  const selected = result.years.find(item => item.year === year)!;
-  const [selectedDate, setDate] = useState('');
-  const date = selected.dates.includes(selectedDate) ? selectedDate : selected.dates[0];
-  const [label, setLabel] = useState('');
-  const detail = useSolarJob<Detail>();
-
-  function inspect() {
-    setLabel(`${year} · ${date} delivery day (Europe/Prague)`);
-    void detail.start(`/api/hybrid/runs/${id}/detail`, { year, date });
+const tabs=['Overview','Markets','Generation','Investment','Dispatch','Scenarios'];
+const energy=(x:number)=>number(x)+' MWh';
+export default function UtilityHybrid({snapshot,result}:{snapshot:SolarSnapshot;result:HybridResult}){
+  const [tab,open]=useState('Overview');
+  const [year,choose]=useState(result.years.at(-1)!.year);
+  const [index,pick]=useState(0);
+  const [typical,average]=useState(true);
+  const detail=useSolarJob<Detail>();
+  const [loaded,setLoaded]=useState('');
+  const selected=result.years.find(item=>item.year===year)!;
+  const coverage=result.coverage.find(item=>item.year===year)!;
+  const date=selected.dates[index];
+  const config=snapshot.settings;
+  const {pvMWp,charging}=result.setup;
+  const {maxPowerMW:mw,capacityMWh:mwh}=config.battery;
+  const costs=config.costs;
+  const prices=markets.filter(m=>m in selected.marketRevenue);
+  const key=year+'/'+date;
+  const dispatch=typical?selected.typical:loaded===key?detail.result?.rows:undefined;
+  const daily=selected.daily.map(d=>({datetime:d.date,pv:d.pvMWh,margin:d.margin,...d.marketRevenue}));
+  const cover=coverage.modelledDays+'/'+coverage.expectedDays+' days';
+  const design=number(pvMWp)+' MWp · '+number(mw)+' MW / '+number(mwh)+' MWh';
+  function select(y:number){choose(y);pick(0);}
+  function loadDay(i:number){
+    const day=selected.dates[i];
+    pick(i);average(false);setLoaded(year+'/'+day);
+    void detail.start('/api/hybrid/runs/'+snapshot.run.runId+'/detail',{year,date:day});
   }
-
-  return <div className="space-y-5">
-    <section className={`${panel} space-y-4`}>
-      <h3 className="text-lg font-semibold">{result.mode === 'weather' ? 'Weather sensitivity' : 'Historical backtest'}</h3>
-      <p className="text-sm text-slate-400">{result.mode === 'weather' ? 'Each weather year uses the same uploaded price calendar and eligible delivery days.' : 'Each result joins observed market prices with PV reanalysis for the same delivery dates.'} Values cover modelled days.</p>
-      <p className="text-sm text-slate-400">
-        {number(result.setup.pvMWp)} MWp {result.setup.technology === 'fixed' ? 'fixed-tilt' : 'single-axis tracking'}
-        · {result.setup.charging === 'pv' ? 'PV-only charging' : 'PV + grid charging'}
-        · {number(result.setup.importLimitMW)} MW import / {number(result.setup.exportLimitMW)} MW export
-        {result.priceYear !== null && ` · ${result.priceYear} prices`}
-      </p>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {(['mean', 'median', 'min', 'max'] as const).map(key => <div key={key} className="rounded-lg border border-white/10 p-3">
-          <span className="block text-xs capitalize text-slate-400">{key} wear-adjusted margin</span>
-          <strong className="mt-1 block tabular-nums">{money(result.margin[key])}</strong></div>)}
+  return <div className="space-y-4">
+    <ResultsBar tabs={tabs} active={tab} open={open}>
+      <b>{design}</b>
+      <label>{result.mode==='weather'?'Weather year':'Year'} <select disabled={detail.busy} value={year} onChange={e=>{select(+e.target.value);average(true);}}>
+        {result.years.map(y=><option key={y.year}>{y.year}</option>)}</select></label>
+      <span className="sub">{result.priceYear&&result.priceYear+' prices · '}{cover} · {charging==='pv'?'PV only':'PV + grid'} charging</span>
+      <button className="text-action ml-auto" onClick={()=>download('pv-bess-'+year+'.csv',Papa.unparse(selected.daily.map(({marketRevenue,...d})=>({...d,...marketRevenue}))))}>Export daily CSV</button>
+    </ResultsBar>
+    {tab==='Overview'&&<>
+      <section className="recommendation"><div><span>PV + BESS · {year}</span><strong>{design}</strong><small>{coverage.firstDate} – {coverage.lastDate}</small></div>
+        {costs&&<div><span>Installed CAPEX</span><strong>{money(projectCapital(costs,pvMWp,mw,mwh))}</strong></div>}
+        <div><span>{costs?'Period net':'Margin after wear'}</span><strong>{money(selected.net??selected.margin)}</strong></div>
+        <button className="outline-action" onClick={()=>open('Dispatch')}>Inspect dispatch</button>
+      </section>
+      <Metrics items={[['Trading revenue',money(selected.gross)],['Wear',money(selected.wear)],['After wear',money(selected.margin)],
+        ['Generation',energy(selected.pvMWh)],['PV charging',energy(selected.pvChargeMWh)],['Grid charging',energy(selected.gridChargeMWh)],
+        ['Total export',energy(selected.exportMWh)],['Curtailment',energy(selected.curtailMWh)]]}/>
+      <section className="size-panel"><h2>Daily margin after wear · €</h2>
+        <Plot data={daily} unit="€" series={[{key:'margin',label:'Margin',color:'#1265ad'}]}/></section>
+      <p className="sub">{snapshot.profiles.pv?.filename??'Czech PV · '+config.technology} · Import limit {config.importLimitMW} MW · Export limit {config.exportLimitMW} MW · Perfect foresight</p>
+    </>}
+    {tab==='Markets'&&<>
+      <Metrics items={prices.map(m=>[marketLabels[m],money(selected.marketRevenue[m])])}/>
+      <section className="size-panel"><h2>Daily market contributions · €</h2>
+        <Plot data={daily} series={prices.map(k=>({key:k,label:marketLabels[k],color:marketColors[k]}))} unit="€"/></section>
+      {snapshot.study&&<MarketPreview study={snapshot.study} compact info={undefined}/>}
+    </>}
+    {tab==='Generation'&&<>
+      <Metrics items={[['Generation',energy(selected.pvMWh)],['Direct export',energy(selected.pvExportMWh)],['To battery',energy(selected.pvChargeMWh)],
+        ['Curtailed',energy(selected.curtailMWh)],['PV utilisation',selected.pvMWh?number((1-selected.curtailMWh/selected.pvMWh)*100)+'%':'—']]}/>
+      <section className="size-panel"><h2>Daily generation · MWh</h2><Plot data={daily} unit="MWh" series={[{key:'pv',label:'Generation',color:'#b9650a'}]}/></section>
+      <section className="size-panel"><h2>Typical day · Prague time</h2><Plot data={selected.typical} unit="MW" series={flows}/></section>
+    </>}
+    {tab==='Investment'&&<Financing costs={costs} pv={pvMWp} mw={mw} mwh={mwh} label={cover}
+      capital={selected.capitalCharge??0} opex={selected.fixedOpex??0} net={selected.net??0} annual={coverage.modelledDays/coverage.expectedDays>=.99}/>}
+    {tab==='Dispatch'&&<>
+      <div className="row-line">
+        <div className="mode-buttons"><button className="size-chip" aria-pressed={typical} onClick={()=>average(true)}>Typical day</button>
+          <button className="size-chip" disabled={detail.busy} aria-pressed={!typical} onClick={()=>loadDay(index)}>Exact day</button></div>
+        <div className="flex gap-2 flex-wrap">
+          <button className="outline-action" disabled={detail.busy||!index} onClick={()=>loadDay(index-1)}>Previous day</button>
+          <select aria-label="Delivery date" disabled={detail.busy} value={index} onChange={e=>loadDay(+e.target.value)}>
+            {selected.dates.map((d,i)=><option key={d} value={i}>{d}</option>)}</select>
+          <button className="outline-action" disabled={detail.busy||index===selected.dates.length-1} onClick={()=>loadDay(index+1)}>Next day</button>
+        </div>
       </div>
-      <div className="overflow-auto"><table className="w-full min-w-[650px] text-sm">
-        <thead className="border-b border-white/15 text-left text-slate-400"><tr>{['Weather year', 'Days', 'DAA', 'IDA', 'IDC', 'Gross', 'Wear', 'Margin', 'PV charge (MWh)', 'Grid charge (MWh)'].map(text =>
-          <th key={text} className="p-2 font-normal first:pl-0">{text}</th>)}</tr></thead>
-        <tbody>{result.years.map(item => { const coverage = result.coverage.find(row => row.year === item.year)!; return <tr key={item.year} className="border-b border-white/10">
-          <th scope="row" className="py-3 text-left">{item.year}</th>
-          <td className="whitespace-nowrap p-2" title={`${coverage.firstDate} to ${coverage.lastDate}. ${coverage.excludedMarketDays} missing or unsupported market days, ${coverage.excludedPvDays} PV/calendar exclusions.`}>
-            {coverage.modelledDays}/{coverage.expectedDays}{coverage.modelledDays < coverage.expectedDays && <span className="block text-xs text-amber-200">Partial coverage</span>}</td>
-          {markets.map(m => <td key={m} className="p-2 tabular-nums">{money(item.marketRevenue[m])}</td>)}
-          {[item.gross, item.wear, item.margin].map((value, index) => <td key={index} className="p-2 tabular-nums">{money(value)}</td>)}
-          <td className="p-2 tabular-nums">{number(item.pvChargeMWh)}</td><td className="p-2 tabular-nums">{number(item.gridChargeMWh)}</td>
-        </tr>; })}</tbody>
+      {detail.busy&&!typical&&<p role="status">Loading {date}…</p>}
+      {detail.error&&!typical&&<p role="alert">{detail.error}</p>}
+      {dispatch&&<DispatchPlots rows={dispatch} filename={'pv-dispatch-'+year+'-'+(typical?'typical':date)+'.csv'}
+        prices={prices.map(m=>({key:m+'_price',label:marketLabels[m],color:marketColors[m]}))}
+        flows={flows} clock={typical?'Prague time · average of eligible days':date+' Prague delivery · UTC timestamps'}/>}
+    </>}
+    {tab==='Scenarios'&&<section className="size-panel space-y-3"><h2>{result.mode==='weather'?'Weather sensitivity':'Historical backtest'}</h2>
+      <p className="sub">Select a year to inspect its results. Totals cover eligible days only.</p>
+      <div className="overflow-auto"><table className="case-table"><thead><tr>{['Year','Eligible days','Generation','Revenue','Margin','Net','Market gaps','PV exclusions'].map(k=><th key={k}>{k}</th>)}</tr></thead>
+        <tbody>{result.years.map((y,i)=>{const c=result.coverage[i];return <tr key={y.year}>
+          <th><button disabled={detail.busy} className="text-action" onClick={()=>{select(y.year);average(true);open('Overview');}}>{y.year}</button></th>
+          <td>{c.modelledDays}/{c.expectedDays}</td><td>{energy(y.pvMWh)}</td><td>{money(y.gross)}</td><td>{money(y.margin)}</td><td>{money(y.net)}</td>
+          <td>{c.excludedMarketDays}</td><td>{c.excludedPvDays}</td></tr>;})}</tbody>
       </table></div>
-      <details className="text-sm text-slate-300">
-        <summary className="cursor-pointer">Delivery coverage and energy flows</summary>
-        <div className="mt-2 space-y-2">{result.coverage.map((coverage, i) => <p key={coverage.year}>
-          {coverage.year} · {coverage.firstDate} to {coverage.lastDate} · {coverage.excludedMarketDays} delivery days unavailable, {coverage.excludedPvDays} PV/calendar exclusions
-          · PV generation {number(result.years[i].pvMWh)} MWh · direct PV exports {number(result.years[i].pvExportMWh)} MWh
-          · battery discharge {number(result.years[i].dischargeMWh)} MWh · curtailment {number(result.years[i].curtailMWh)} MWh
-        </p>)}</div>
-      </details>
-    </section>
-    <section className={`${panel} space-y-3`}>
-      <h3 className="text-lg font-semibold">Quarter-hour dispatch</h3>
-      <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-        <label className="text-sm text-slate-300">Weather year<select className={field} value={year} onChange={e => setYear(Number(e.target.value))}>
-          {result.years.map(item => <option key={item.year}>{item.year}</option>)}</select></label>
-        <label className="text-sm text-slate-300">Delivery date<select className={field} value={date} onChange={e => setDate(e.target.value)}>
-          {selected.dates.map(day => <option key={day}>{day}</option>)}</select></label>
-        <button type="button" className={secondary} onClick={inspect} disabled={detail.busy}>Show dispatch</button>
-      </div>
-      <JobProgress busy={detail.busy} state={detail.state} unit="days" /><ErrorMessage error={detail.error} />
-      {detail.result && <><p className="text-sm text-slate-300">{label}</p><Dispatch key={detail.id} rows={detail.result.rows} series={series} filename="utility-colocation-dispatch.csv" pageSize={96} /></>}
-    </section>
-  </div>;
-}
-
-export default function UtilityHybrid({ catalog }: { catalog: Catalog | undefined }) {
-  const [files, setFiles] = useState<Partial<Record<Market, File>>>({});
-  const [product, setProduct] = useState('auto');
-  const [study, setStudy] = useState<StudyPreview>();
-  const [validating, setValidating] = useState(false);
-  const [error, setError] = useState('');
-  const [technology, setTechnology] = useState<'fixed' | 'tracking'>('fixed');
-  const [charging, setCharging] = useState<'pv' | 'pv_grid'>('pv');
-  const [studyMode, setMode] = useState<'historical' | 'weather'>('historical');
-  const [selectedPriceYear, setPriceYear] = useState('');
-  const [pv, setPv] = useState('1');
-  const [importLimit, setImportLimit] = useState('1');
-  const [exportLimit, setExportLimit] = useState('2');
-  const [battery, setBattery] = useState(defaultBattery);
-  const job = useSolarJob<HybridResult>();
-  const priceYears = [...new Set(study?.preview.includedDates.map(day => day.slice(0, 4)) ?? [])].sort();
-  const priceYear = priceYears.includes(selectedPriceYear) ? selectedPriceYear : priceYears.at(-1);
-  const haveData = Boolean(catalog?.years.length);
-
-  async function validate() {
-    setError('');
-    setStudy(undefined);
-    setValidating(true);
-    try {
-      setStudy(await validateStudy(files, 'Europe/Prague', product));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setValidating(false);
-    }
-  }
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!study || !haveData) return;
-    void job.start('/api/hybrid/runs', { studyId: study.studyId, technology, charging, studyMode,
-      priceYear: studyMode === 'weather' && priceYear ? Number(priceYear) : null, pvMWp: Number(pv),
-      importLimitMW: Number(importLimit), exportLimitMW: Number(exportLimit), battery });
-  }
-
-  return <div className="space-y-5">
-    <section className={panel}><h2 className="text-xl font-semibold">Utility PV + BESS</h2>
-      <p className="mt-1 text-sm text-slate-400">Trade a Czech solar and battery plant across day-ahead, intraday auction and intraday continuous markets.</p>
-      {!haveData && <p className="mt-3 text-sm text-amber-200">The local Czech PV catalog must be available before calculating.</p>}
-    </section>
-    <form className={`${panel} space-y-5`} onSubmit={submit}>
-      <fieldset className="space-y-5 disabled:opacity-60" disabled={validating || job.busy}>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <label className="text-sm text-slate-300">PV technology<select className={field} value={technology} onChange={e => setTechnology(e.target.value as typeof technology)}>
-            <option value="fixed">Utility fixed-tilt</option><option value="tracking">Utility single-axis tracking</option></select></label>
-          <label className="text-sm text-slate-300">Battery charging<select className={field} value={charging} onChange={e => setCharging(e.target.value as typeof charging)}>
-            <option value="pv">PV-only charging</option><option value="pv_grid">PV + grid charging</option></select></label>
-          <label className="text-sm text-slate-300">Study view<select className={field} value={studyMode} onChange={e => setMode(e.target.value as typeof studyMode)}>
-            <option value="historical">Historical backtest</option><option value="weather">Weather sensitivity</option></select></label>
-          <NumberField label="PV capacity (MWp)" value={pv} onChange={setPv} />
-          <NumberField label="Connection import limit (MW)" value={importLimit} onChange={setImportLimit} />
-          <NumberField label="Connection export limit (MW)" value={exportLimit} onChange={setExportLimit} />
-          <BatteryFields value={battery} setValue={setBattery} dimensions />
-        </div>
-        <div className="space-y-3 border-t border-white/10 pt-4">
-          <h3 className="font-medium">Czech market prices</h3>
-          <p className="text-xs text-slate-400">Upload all three CSVs with datetime and EUR/MWh prices using Prague delivery time. IDA and IDC need quarter-hour prices.</p>
-          <div className="grid gap-3 sm:grid-cols-3">
-            {markets.map(m => <label key={m} className="min-w-0 text-sm text-slate-300">{labels[m]}
-              <input type="file" accept=".csv,text/csv" className={field} onChange={e => {
-                setStudy(undefined); setFiles({ ...files, [m]: e.target.files?.[0] });
-              }} /></label>)}
-            <label className="text-sm text-slate-300">Day-ahead delivery product<select className={field} value={product} onChange={e => {
-              setProduct(e.target.value); setStudy(undefined);
-            }}><option value="auto">Use source cadence</option><option value="60">Hourly (including repeated quarters)</option><option value="15">15 minutes</option></select></label>
-            {studyMode === 'weather' && priceYears.length > 0 && <label className="text-sm text-slate-300">Price calendar year<select className={field} value={priceYear}
-              onChange={e => setPriceYear(e.target.value)}>{priceYears.map(y => <option key={y}>{y}</option>)}</select></label>}
-          </div>
-          <div className="flex flex-wrap gap-3">
-            <button type="button" className={secondary} disabled={markets.some(m => !files[m])} onClick={() => void validate()}>{validating ? 'Validating…' : 'Validate all three market files'}</button>
-            <button className={action} type="submit" disabled={!study?.preview.canRun || !haveData}>Run co-location</button>
-          </div>
-        </div>
-      </fieldset>
-      <ErrorMessage error={error || job.error} /><JobProgress state={job.state} busy={job.busy} unit="scenario days" />
-    </form>
-    {study && <ValidationReport key={study.studyId} coverage={study.preview} />}
-    {job.result && <HybridResults key={job.id} result={job.result} id={job.id} />}
+      <Metrics items={([['Mean','mean'],['Median','median'],['Minimum','min'],['Maximum','max']] as const).map(([label,k])=>[label+' margin',money(result.margin[k])])}/>
+    </section>}
   </div>;
 }

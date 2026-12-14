@@ -107,7 +107,7 @@ export default function MarketPreview({ study, compact,info }: { study: StudyPre
   const desk = p.desk;
   return <section className="size-panel space-y-4">
     <div className="flex flex-wrap gap-3 items-center justify-between">
-      <div><h2 className="font-semibold">{desk ? desk.zone + ' · Market Desk' : 'Uploaded prices'} <span className="text-slate-400 text-sm font-normal"> / {[...p.markets.map(k=>k.toUpperCase()),...(info?.config.services.map(k=>marketLabels[k])??[])].join(' + ')}</span></h2>
+      <div><h2 className="font-semibold">{desk ? desk.zone + ' · Built-in prices' : 'Uploaded prices'} <span className="text-slate-400 text-sm font-normal"> / {[...p.markets.map(k=>k.toUpperCase()),...(info?.config.services.map(k=>marketLabels[k])??[])].join(' + ')}</span></h2>
         <p className="text-sm text-slate-400 mt-1">{desk && desk.start + ' – ' + desk.end + ' · '}{p.timezone} · {p.files.map(f => f.intervalsMinutes.join('/')).filter(Boolean).join(' · ') || '—'} min</p></div>
       <div className="text-right"><p className={p.excludedDays || !p.canRun ? 'text-amber-200' : 'text-sky-300'}>{p.modelledDays} / {total} days eligible</p>
         {desk && <p className="text-xs text-slate-400">{desk.completePriceDays} complete price days · revision {desk.revision}</p>}</div>

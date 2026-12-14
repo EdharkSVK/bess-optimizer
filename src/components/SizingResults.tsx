@@ -1,3 +1,5 @@
+import {useContext} from 'react';
+import {Sources} from '../lib/sources';
 import Overview from './Overview';
 import {SearchGrid} from './AutoSizing';
 import {MarketPatterns} from './MarketPatterns';
@@ -138,10 +140,11 @@ function Results({good:allGood,study,url,analysis,run,alternative}: StudyProps &
   const hasStrategies=!!joint&&!!allGood[0].daily[0].comparison;
   const search=run.result?.search;
   const changed=!!search&&!sameTerms(search.costs,analysis.costs);
+  const sources=useContext(Sources);
   const pages:Record<Section,string[]>={
     Overview:[],
     Markets:[...(hasStrategies?['Strategies']:[]),...(joint?['Revenue by market']:[]),'Revenue drivers',
-      ...(joint?.prices||Object.keys(study.prices).length?['Price patterns']:[]),'Concentration','Market history','Reserves'],
+      ...(joint?.prices||Object.keys(study.prices).length?['Price patterns']:[]),'Concentration',...(sources.configured||run.result?.benchmark?['Market history']:[]),'Reserves'],
     Sizing:[...(search?['Sizing grid']:[]),'Duration curve','Detailed totals','Annual history'],
     Investment:['Costs & returns','Stress tests'], Dispatch:['Schedule','Typical profile']
   };
