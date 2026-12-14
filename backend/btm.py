@@ -4,7 +4,7 @@ from __future__ import annotations
 from calendar import isleap
 from datetime import timedelta
 from functools import lru_cache
-from math import expm1, log1p, sqrt
+from math import ceil, sqrt
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -14,6 +14,7 @@ from scipy.optimize import linprog
 from scipy.sparse import coo_matrix, diags, eye, hstack, vstack
 
 from .domain import Battery
+from .economics import annuity, battery_investment, battery_opex
 from .engine import CalculationError
 from .profiles import HOUR, replay_load, year_start
 
@@ -34,7 +35,31 @@ class Size(Inputs):
         return self
 
 
+class SolarSearch(Inputs):
+    unit: Literal["MW", "%"] = "%"
+    limit: float = Field(gt=0, le=1e6)
+    step: float = Field(ge=.000001, le=1e6)
+    durations: list[float] = Field(min_length=1, max_length=24)
+    budget: float | None = Field(default=None, ge=0, le=1e12)
+    refine: bool = False
+
+    @model_validator(mode="after")
+    def check_grid(self):
+        if self.step > self.limit or self.count > 24:
+            raise ValueError("Choose a step within the maximum for up to 24 power levels.")
+        if len(set(self.durations)) != len(self.durations) or not all(.01 <= h <= 168 for h in self.durations):
+            raise ValueError("Choose distinct durations between 0.01 and 168 hours.")
+        return self
+
+    @property
+    def count(self):
+        return max(1, ceil(self.limit / self.step - 1e-10))
+
+
 class Costs(Inputs):
+    existingPV: bool = False
+    connection: float = Field(default=0, ge=0)
+    fixed: float = Field(default=0, ge=0)
     pvCapexPerMWp: float = Field(ge=0)
     batteryCapexPerMW: float = Field(ge=0)
     batteryCapexPerMWh: float = Field(ge=0)
@@ -55,6 +80,7 @@ class BtmRequest(Inputs):
     exportTariff: float = Field(ge=0)
     exportLimitMW: float | None = Field(default=None, ge=0)
     battery: Battery = Field(default_factory=Battery)
+    search: SolarSearch | None = None
     mode: Literal["manual", "sizing"] = "manual"
     sizes: list[Size] = Field(min_length=1, max_length=12)
     costs: Costs | None = None
@@ -65,7 +91,9 @@ class BtmRequest(Inputs):
     def mode_inputs(self):
         if self.mode == "manual" and len(self.sizes) != 1:
             raise ValueError("Manual mode requires exactly one size.")
-        if self.mode == "sizing" and self.costs is None:
+        if self.search and self.mode != "manual":
+            raise ValueError("Auto sizing requires one fixed PV capacity.")
+        if (self.search or self.mode == "sizing") and self.costs is None:
             raise ValueError("Sizing requires project cost assumptions.")
         return self
 
@@ -74,16 +102,18 @@ def fixed_cost(size, costs):
     if costs is None:
         return 0.0, 0.0
 
-    def recovery(life):
-        rate = costs.discountRate
-        return rate / -expm1(-life * log1p(rate)) if rate else 1 / life
-
-    pv_capex = size.pvMWp * costs.pvCapexPerMWp
+    pv_capex = 0 if costs.existingPV else size.pvMWp * costs.pvCapexPerMWp
     power, energy = ((size.batteryMW, size.batteryMWh) if isinstance(size, Size)
                      else (size.battery.maxPowerMW, size.battery.capacityMWh))
-    battery_capex = power * costs.batteryCapexPerMW + energy * costs.batteryCapexPerMWh
-    opex = size.pvMWp * costs.pvOpexPerMWpYear + energy * costs.batteryOpexPerMWhYear
-    return pv_capex * recovery(costs.pvLifeYears) + battery_capex * recovery(costs.batteryLifeYears), opex
+    capital = battery_capital(power, energy, costs)
+    opex = size.pvMWp * costs.pvOpexPerMWpYear + battery_opex(energy, costs.fixed, costs.batteryOpexPerMWhYear)
+    return (pv_capex * annuity(costs.discountRate, costs.pvLifeYears)
+            + capital * annuity(costs.discountRate, costs.batteryLifeYears)), opex
+
+
+def battery_capital(mw, mwh, costs):
+    return battery_investment(mw, mwh, costs.batteryCapexPerMW / 1000, costs.batteryCapexPerMWh / 1000,
+                              costs.connection)
 
 
 @lru_cache(maxsize=12)

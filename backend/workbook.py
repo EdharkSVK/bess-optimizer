@@ -165,6 +165,7 @@ def workbook(run_id, context, result, costs=None):
             ("Illustration", "Example inputs only" if costs.illustrative else "Analyst inputs or unspecified"),
             ("Energy EUR/kWh", costs.energy), ("Power EUR/kW", costs.power),
             ("Connection EUR", costs.connection), ("Fixed OPEX EUR/year", costs.fixed),
+            ("OPEX EUR/MWh installed/year", costs.variable),
             ("Life years", costs.life), ("Discount %", costs.discount),
             ("Gross realisation %", costs.realisation), ("Availability %", costs.availability),
             ("Capital recovery factor", analysis["base"]["recovery"]),
@@ -174,7 +175,7 @@ def workbook(run_id, context, result, costs=None):
             ("Stress", "Day-ahead price and product-specific fee shocks reoptimise awards independently." if joint else "Each case independently reoptimised. Price shocks apply to all markets separately."),
             ("Spread", "Compress each product price toward its own market daily mean by the stated percent."),
             ("Break-even", "Negative headroom means the remaining charges already exceed available margin."),
-            ("Returns", "IRR and simple payback repeat mean annual operating less fixed costs over project life. Whole years with at least 99% coverage. No terminal value."),
+            ("Returns", "IRR and simple payback repeat mean annual operating less annual OPEX over project life. Whole years with at least 99% coverage. No terminal value."),
             ("Scope", "Historical screening. Blank values need inputs or lack a defined ratio. No replacement costs included."),
         ]:
             append(inputs, k, v)
@@ -274,7 +275,7 @@ def workbook(run_id, context, result, costs=None):
             for item in r["method"]+r["sources"]:
                 append(inputs,"Reserve basis",item)
         append(inputs,"Sizing basis","Internal usable MWh. Grid MWh assumes full discharge with symmetric efficiency. Marginal EUR per extra internal MWh.")
-        append(inputs,"Incremental ceilings","EUR/kWh, same fixed costs. Annual comparisons require at least 99% coverage. Supplier limits allow different OPEX and lives.")
+        append(inputs,"Incremental ceilings","EUR/kWh, after capacity-based OPEX. Annual comparisons require at least 99% coverage. Supplier limits allow different OPEX and lives.")
         append(inputs,"Vendor basis","Turnkey EUR including connection. Common dispatch and realisation. Warranty is lifetime internal discharged MWh.")
         append(inputs,"History","Month-end 12-month sums require 99% coverage. Timestamps use the delivery calendar. Negative hours are day-ahead hours.")
     for ws, (length, width) in counts.items():

@@ -93,9 +93,9 @@ export default function Investment({good,costs,change,data,tests,url,alternative
       {mode!=='parametric'&&<section className="size-panel space-y-2">
         <div className="row-line"><h2>Shared financial assumptions</h2>{costs.illustrative&&<span className="case-tag">Illustrative inputs</span>}</div>
         <div className="offer-entry">{fields.slice(3).map(([k,label])=><label key={k}>{label}
-          <input type="number" min={k==='life'?1:0} max={k==='fixed'?1e12:100} step={k==='life'?1:'any'}
-            placeholder={k==='fixed'?'For total limit':'Required'} value={costs[k]??''}
-            onChange={e=>change({...costs,[k]:e.target.value===''?null:e.target.valueAsNumber})}/></label>)}</div>
+          <input type="number" min={k==='life'?1:0} max={k==='fixed'||k==='variable'?1e12:100} step={k==='life'?1:'any'}
+            placeholder={k==='fixed'?'For total limit':'Required'} value={costs[k]??(k==='variable'?0:'')}
+            onChange={e=>change({...costs,[k]:e.target.value===''?(k==='variable'?0:null):e.target.valueAsNumber})}/></label>)}</div>
         <p className="sub">Life and discount determine incremental ceilings. Fixed costs also determine total ceilings. Gross realisation applies before wear, availability after wear. Financial inputs leave dispatch unchanged.</p>
         {!validCosts(costs)&&<p role="alert">Check percentages, positive whole years and non-negative OPEX.</p>}
       </section>}

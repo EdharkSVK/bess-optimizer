@@ -12,7 +12,7 @@ import pyomo.environ as pyo
 from pydantic import Field
 from pyomo.opt import SolverStatus, TerminationCondition
 
-from .btm import Costs, Inputs, stats, fixed_cost
+from .btm import Costs, Inputs, SolarSearch, stats, fixed_cost
 from .domain import Battery, MARKETS
 from .engine import CalculationError, close, solver_info, solver_path
 from .profiles import HOUR, UTC, year_start
@@ -22,6 +22,7 @@ DURATION = 0.25
 
 
 class HybridRequest(Inputs):
+    search: SolarSearch | None = None
     pvProfileId: str | None = None
     costs: Costs | None = None
     studyId: str

@@ -46,16 +46,16 @@ export function Curve({size,base,inspect}:{size:Scenario;base?:Scenario;inspect:
       <div><span>Highest contribution · {dateLabel(points[1].date)}</span><button className="text-action" onClick={()=>inspect(points[1].date)}>{euro(points[1].margin)} →</button></div>
     </div>
     <div className="keyline"><span><i style={{background:'#002c5f'}}/>{base?hours(base)+' → '+hours(size)+' added':hours(size)+' total'}</span>
-      {compare&&<span><i style={{background:'#168fc4'}}/>{hours(size)} total · {compare.half} days to 50%</span>}</div>
+      {compare&&<span><i style={{background:'#126d90'}}/>{hours(size)} total · {compare.half} days to 50%</span>}</div>
     <Expand title="Cumulative margin by day rank">
       <ResponsiveContainer width="100%" height={285}><LineChart data={points} margin={{top:12,right:34}} onClick={s=>{
         const d=points[Number(s.activeLabel)];if(d?.date)inspect(d.date);
       }} style={{cursor:'pointer'}}>
         <CartesianGrid vertical={false} stroke="#dde7f1"/><XAxis tick={chartTick} dataKey="rank" type="number" domain={[0,'dataMax']} allowDecimals={false}/>
-        <YAxis tick={chartTick} tickFormatter={v=>v+'%'}/><ReferenceLine y={50} stroke="#8399ab" strokeDasharray="4 4"/>
+        <YAxis tick={chartTick} tickFormatter={v=>v+'%'}/><ReferenceLine y={50} stroke="#536b82" strokeDasharray="4 4"/>
         <Tooltip contentStyle={tip} labelFormatter={v=>'Top '+v+' days'} formatter={v=>Number(v).toFixed(2)+'%'}/>
         <Line dataKey="share" name={base?'Added':'Total'} stroke="#002c5f" strokeWidth={3} dot={false} isAnimationActive={false}/>
-        {compare&&<Line dataKey="total" name="Total" stroke="#168fc4" strokeDasharray="6 3" strokeWidth={2} dot={false} isAnimationActive={false}/>}
+        {compare&&<Line dataKey="total" name="Total" stroke="#126d90" strokeDasharray="6 3" strokeWidth={2} dot={false} isAnimationActive={false}/>}
       </LineChart></ResponsiveContainer>
     </Expand>
     <p className="sub">Days ranked independently from highest to lowest margin. Select a rank to inspect the solid line’s delivery day. Losses can push the cumulative share above 100%.</p>

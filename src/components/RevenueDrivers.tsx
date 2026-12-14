@@ -28,10 +28,10 @@ function Waterfall({ rows }: { rows: Driver[] }) {
         <CartesianGrid horizontal={false} stroke="#e1e9f1"/>
         <YAxis dataKey="label" type="category" width={104} tick={chartTick} axisLine={false} tickLine={false}/>
         <XAxis type="number" tick={chartTick} tickFormatter={compact} axisLine={false} tickLine={false}/>
-        <ReferenceLine x={0} stroke="#96aabc"/>
+        <ReferenceLine x={0} stroke="#536b82"/>
         <Tooltip cursor={{fill:'#edf4fa'}} contentStyle={tip} formatter={(_,__,item) => [euro(item.payload.value),'Contribution']}/>
         <Bar dataKey="range" isAnimationActive={false} maxBarSize={24}>
-          {data.map((d,i) => <Cell key={d.label} fill={i===visible.length?'#002c5f':colors[visible[i]]??(d.value<0?'#ab532f':'#168edd')}/>)}
+          {data.map((d,i) => <Cell key={d.label} fill={i===visible.length?'#002c5f':colors[visible[i]]??(d.value<0?'#ab532f':'#1067af')}/>)}
         </Bar>
       </BarChart>
     </ResponsiveContainer>

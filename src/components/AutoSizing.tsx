@@ -20,14 +20,14 @@ export function SearchSetup({value,change,automatic=true}:{automatic?:boolean;va
     {costs.illustrative&&<div className="row-line"><span className="case-tag">Illustrative inputs</span>
       <button className="text-action" onClick={()=>change({...value,costs:{...blank,mode:'parametric'}})}>Clear costs</button></div>}
     <div className="case-fields">{fields.map(([k,label],i)=><label key={k}>{label}
-      <input type="number" step={k==='life'?1:'any'} min={k==='life'?1:0} max={i>=4?100:1e12} placeholder="Required"
-        value={costs[k]??''} onChange={e=>change({...value,costs:{...costs,[k]:e.target.value===''?null:e.target.valueAsNumber}})}/>
+      <input type="number" step={k==='life'?1:'any'} min={k==='life'?1:0} max={i>=5?100:1e12} placeholder="Required"
+        value={costs[k]??(k==='variable'?0:'')} onChange={e=>change({...value,costs:{...costs,[k]:e.target.value===''?(k==='variable'?0:null):e.target.valueAsNumber}})}/>
     </label>)}</div>
     <p className="sub">{automatic?'Test each step and the grid limit. Rank affordable sizes by net contribution after wear, fixed costs and capital recovery.':'Fixed annual costs and capital recovery are prorated to modelled days.'}</p>
   </div>;
 }
 
-const size=(r:RankedCell)=>fmt(r.mw)+' MW / '+fmt(r.mwh)+' MWh';
+const size=(r:Pick<RankedCell,'mw'|'mwh'>)=>fmt(r.mw)+' MW / '+fmt(r.mwh)+' MWh';
 
 function CandidateDispatch({url}:{url:string}){
   const [detail,loaded]=useState<OptimizationResult>();
@@ -44,7 +44,7 @@ function CandidateDispatch({url}:{url:string}){
     detailGrain={grain} setDetailGrain={group}/>:<p role="status">{error||'Loading dispatch…'}</p>;
 }
 
-function BudgetFrontier({data,budget,select}:{data:Ranking;budget:number;select:(id:number)=>void}){
+export function BudgetFrontier({data,budget,select,solar=false}:{data:{frontier:number[];cells:{mw:number;mwh:number;capex:number;net?:number|null;id:number}[]};budget:number;select:(id:number)=>void;solar?:boolean}){
   const [limit,setLimit]=useState(budget);
   const choices=data.frontier.map(i=>data.cells[i]);
   const chosen=choices.filter(c=>c.capex<=limit).at(-1);
@@ -53,7 +53,7 @@ function BudgetFrontier({data,budget,select}:{data:Ranking;budget:number;select:
   if(last.budget<budget)rows.push({...last,budget});
   return <section className="size-panel space-y-3">
     <div className="row-line"><h2>Profitability frontier</h2><strong>{money(limit)} budget</strong></div>
-    <p className="sub">Best period net within each budget, including the €0 option. Based on calculated sizes only.</p>
+    <p className="sub">Best {solar?'additional net versus PV alone':'period net'} within each budget. Based on calculated sizes only.</p>
     <ResponsiveContainer width="100%" height={194}>
       <LineChart data={rows} margin={{left:2,right:16,top:12,bottom:3}}>
         <CartesianGrid vertical={false} stroke="#e1e9f1"/>
@@ -67,7 +67,7 @@ function BudgetFrontier({data,budget,select}:{data:Ranking;budget:number;select:
       className="w-full" onChange={e=>setLimit(e.target.valueAsNumber)}/>
     <div className="row-line" aria-live="polite">
       {chosen?<><b>{size(chosen)} · {money(chosen.net)} net</b>
-        <button className="text-action" onClick={()=>select(chosen.id)}>Show in grid</button></>:<b>No investment · €0 net</b>}
+        <button className="text-action" onClick={()=>select(chosen.id)}>Show in grid</button></>:<b>{solar?'PV only · €0 additional net':'No investment · €0 net'}</b>}
     </div>
   </section>;
 }
@@ -95,9 +95,9 @@ export function SearchGrid({search,data,costs,change,url,power}:GridProps){
       <div className="row-line"><h2>Cost sensitivity</h2>
         <button className="text-action" onClick={()=>change({...search.costs,offers:costs.offers})}>Restore search costs</button>
       </div>
-      <div className="live-costs">{fields.slice(0,4).map(([k,label])=><label key={k}>{label}
-        <input type="number" min={0} max={1e12} step="any" value={options[k]??''}
-          onChange={e=>change({...options,offers:costs.offers,[k]:e.target.value===''?null:e.target.valueAsNumber})}/>
+      <div className="live-costs">{fields.slice(0,5).map(([k,label])=><label key={k}>{label}
+        <input type="number" min={0} max={1e12} step="any" value={options[k]??(k==='variable'?0:'')}
+          onChange={e=>change({...options,offers:costs.offers,[k]:e.target.value===''?(k==='variable'?0:null):e.target.valueAsNumber})}/>
       </label>)}</div>
       <p className="sub">Full study · {money(budget)} budget · {options.illustrative?'Illustrative costs · ':''}Edits update Investment and re-rank calculated sizes with dispatch held fixed. {data&&!data.current&&'Showing original search costs until parametric inputs are complete.'}</p>
       {!!data?.untested&&<p className="notice">{data.untested} newly affordable {data.untested===1?'size needs':'sizes need'} dispatch. Use Edit inputs to calculate them.</p>}

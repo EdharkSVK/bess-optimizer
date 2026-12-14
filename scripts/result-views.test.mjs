@@ -529,3 +529,29 @@ test('draft settings keep empty numeric inputs and can be forgotten',async()=>{
     else delete globalThis.localStorage;
   }
 });
+
+test('solar power steps, units and pre-dispatch battery budget',async()=>{
+  const moduleUrl=async(name,deps={})=>{
+    const input=await readFile(new URL('../src/lib/'+name+'.ts',import.meta.url),'utf8');
+    let js=ts.transpileModule(input,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+    for(const [key,url] of Object.entries(deps))js=js.replace("'"+key+"'",JSON.stringify(url));
+    return 'data:text/javascript;base64,'+Buffer.from(js).toString('base64');
+  };
+  const solar=await moduleUrl('solar',{'./format':await moduleUrl('format'),'./api':await moduleUrl('api')});
+  const {previewGrid,defaultSearch,costScale,validProject}=await studyModule('solarSizing','./solar',solar);
+  const {projectCapital}=await import(solar);
+  const q={...defaultSearch,step:30,limit:75,durations:[1,2],budget:100000};
+  const costs={pvCapexPerMWp:700000,batteryCapexPerMW:50000,batteryCapexPerMWh:100000,
+    pvOpexPerMWpYear:1000,batteryOpexPerMWhYear:100,connection:10000,pvLifeYears:25,batteryLifeYears:10,discountRate:.08};
+  assert.ok(validProject(costs));
+  assert.equal(costScale('pvCapexPerMWp'),1000);
+  assert.equal(costScale('batteryCapexPerMW'),1000);
+  assert.equal(costScale('batteryOpexPerMWhYear'),1);
+  assert.deepEqual(previewGrid(q,2,costs).levels,[.6,1.2,1.5]);
+  assert.equal(previewGrid(q,2,costs).eligible,1);
+  assert.equal(previewGrid({...q,unit:'MW',step:.6,limit:1.5},2,costs).eligible,1);
+  assert.equal(projectCapital(costs,2,0,0),1400000);
+  assert.equal(projectCapital({...costs,existingPV:true},2,.6,.6),100000);
+  assert.equal(previewGrid({...q,budget:0},2,costs).tests,0);
+  assert.ok(previewGrid({...q,step:.1},2,costs).error);
+});

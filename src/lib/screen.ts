@@ -1,14 +1,15 @@
 import type {Costs, Scenario, Shock, ShockKind} from '../types';
 
-export const blank:Costs={mode:"off",energy:null,power:null,connection:null,fixed:null,discount:null,life:null,availability:100,realisation:100,illustrative:false};
-export const example:Costs={mode:"parametric",energy:100,power:120,connection:50000,fixed:5000,discount:8,life:15,availability:98,realisation:85,illustrative:true};
+export const blank:Costs={mode:"off",energy:null,power:null,connection:null,fixed:null,variable:0,discount:null,life:null,availability:100,realisation:100,illustrative:false};
+export const example:Costs={mode:"parametric",energy:100,power:120,connection:50000,fixed:5000,variable:0,discount:8,life:15,availability:98,realisation:85,illustrative:true};
 export const fields=[
-  ['energy','Energy · €/kWh'],['power','Power · €/kW'],['connection','Connection · €'],['fixed','Fixed costs · €/yr'],
+  ['energy','Energy · €/kWh'],['power','Power · €/kW'],['connection','Connection · €'],['fixed','Fixed OPEX · €/yr'],
+  ['variable','OPEX · €/MWh installed/yr'],
   ['life','Life · years'],['discount','Discount · %'],['realisation','Realisation · %'],['availability','Availability · %']
 ] as const;
 export function validCosts(costs:Costs){
   return fields.every(([key])=>{
-    const v=costs[key];
+    const v=key==='variable'?costs.variable??0:costs[key];
     if(v===null) return key!=='availability' && key!=='realisation';
     if(key==='life')return Number.isInteger(v)&&v>0&&v<=100;
     return Number.isFinite(v)&&v>=0&&v<=(['discount','realisation','availability'].includes(key)?100:1e12);

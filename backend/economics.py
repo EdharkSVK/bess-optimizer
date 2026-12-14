@@ -19,6 +19,7 @@ class Costs(BaseModel):
     power: Amount | None = None
     connection: Amount | None = None
     fixed: Amount | None = None
+    variable: Amount = 0  # EUR per installed MWh per year
     life: int | None = Field(default=None, gt=0, le=100)
     discount: Percent | None = None
     availability: Percent = 100
@@ -32,12 +33,24 @@ def recovery_factor(costs):
     if not costs.life or costs.discount is None or costs.mode=="off":
         return None
     rate = costs.discount/100
-    return rate / -expm1(-costs.life * log1p(rate)) if rate else 1 / costs.life
+    return annuity(rate, costs.life)
+
+
+def annuity(rate, life):
+    return rate / -expm1(-life * log1p(rate)) if rate else 1 / life
 
 
 def installed_cost(battery, costs):
-    return (battery["capacityMWh"] * 1000 * costs.energy
-            + battery["maxPowerMW"] * 1000 * costs.power + costs.connection)
+    return battery_investment(battery["maxPowerMW"], battery["capacityMWh"],
+                              costs.power, costs.energy, costs.connection)
+
+
+def battery_investment(mw, mwh, per_kw, per_kwh, connection):
+    return (mwh * 1000 * per_kwh + mw * 1000 * per_kw + connection) if mw or mwh else 0.
+
+
+def battery_opex(mwh, fixed, variable):
+    return fixed + mwh * variable if mwh else 0.
 
 
 def project_returns(capex, cash, life):
@@ -114,6 +127,7 @@ def price_scenarios(good, costs, years, periods):
         b = s['battery']
         energy = b['capacityMWh'] * 1000
         power = b['maxPowerMW'] * 1000
+        annual_opex = None
         capex = annual = fixed = net = max_capex = max_unit = required = change = None
         operating = (capture * s['totalRevenue'] - s['wearCost']) * available
         if costs.mode=="parametric" and None not in (costs.energy, costs.power, costs.connection):
@@ -121,7 +135,8 @@ def price_scenarios(good, costs, years, periods):
             if recovery is not None:
                 annual = capex * recovery
         if costs.fixed is not None:
-            fixed = years * costs.fixed
+            annual_opex = battery_opex(b["capacityMWh"], costs.fixed, costs.variable)
+            fixed = years * annual_opex
             if recovery is not None:
                 max_capex = (operating - fixed) / (years * recovery)
                 if costs.mode=="parametric" and costs.power is not None and costs.connection is not None:
@@ -133,11 +148,13 @@ def price_scenarios(good, costs, years, periods):
                 if rows:
                     change = net - rows[-1]['net']
         extra = None
-        if rows and recovery is not None:
-            extra = (operating-rows[-1]['operating']) / (years*recovery*(energy-rows[-1]['kWh']))
-        limit = ((operating-rows[-1]["operating"])/(years*recovery) if rows and recovery
-                 else max_capex)
-        cash = operating / periods - costs.fixed if periods and fixed is not None else None
+        limit = max_capex
+        if rows and recovery:
+            added_kwh = energy - rows[-1]["kWh"]
+            delta = operating - rows[-1]["operating"] - years * costs.variable * added_kwh / 1000
+            limit = delta / (years * recovery)
+            extra = limit / added_kwh if added_kwh else None
+        cash = operating / periods - annual_opex if periods and annual_opex is not None else None
         irr, payback = project_returns(capex, cash, costs.life)
         rows.append(dict(irrPercent=irr, paybackYears=payback, maxAdded=limit, index=s['index'], kWh=energy, operating=operating, capex=capex, annual=annual,
                          fixed=fixed, capitalCharge=annual*years if annual is not None else None, net=net,
@@ -196,14 +213,15 @@ def quote_screen(scenarios, costs, *, adequate=True):
             if not q:
                 continue
             terms = costs.model_copy(update=dict(mode="parametric",power=0,energy=0,connection=q.price,
-                fixed=costs.fixed if q.opex is None else q.opex, life=q.life or costs.life,
+                fixed=costs.fixed if q.opex is None else q.opex,
+                variable=costs.variable if q.opex is None else 0, life=q.life or costs.life,
                 availability=costs.availability if q.availability is None else q.availability))
             summary = screen([s],terms,adequate=adequate)
             r = summary["rows"][0]
             cycles=fsum(d["cycles"] for d in s["daily"])
             burn=cycles*q.mwh*terms.availability/100
             implied = burn/summary["annualYears"]*terms.life if terms.life and summary["annualYears"] else None
-            line = dict(**q.model_dump(), index=s["index"], effectiveOpex=terms.fixed, effectiveLife=terms.life,
+            line = dict(**q.model_dump(), index=s["index"], effectiveOpex=(terms.fixed + terms.variable * s["battery"]["capacityMWh"] if terms.fixed is not None else None), effectiveLife=terms.life,
                         effectiveAvailability=terms.availability, net=r["net"], maxCapex=r["maxCapex"],
                         allIn=q.price/q.mwh/1000,throughput=burn, impliedLifetime=implied,
                         fromMWh=None,addedPrice=None,addedUnit=None,change=None,limit=None,headroom=None)

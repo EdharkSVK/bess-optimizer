@@ -31,7 +31,7 @@ import type {Costs} from '../types';
 
 const fmt = (n: number | null) => n === null ? '—' : n.toLocaleString('en-GB', { maximumFractionDigits: 2 });
 const duration = (s: Scenario) => fmt(s.battery.capacityMWh / s.battery.maxPowerMW) + ' h';
-const palette = Array.from({length:24},(_,i)=>['#002c5f','#155cb4','#57b3d9','#238b8d','#697586','#886a40'][i%6]);
+const palette = Array.from({length:24},(_,i)=>['#002c5f','#155cb4','#126d90','#087568','#53657d','#886a40'][i%6]);
 const tooltip = tip;
 const tick = chartTick;
 const rows = [
@@ -59,7 +59,7 @@ function Comparison({ scenarios }: { scenarios: Scenario[] }) {
   return <>
     <div className="overflow-auto sized-table"><table className="w-full text-right text-sm tabular-nums whitespace-nowrap">
       <thead><tr><th className="text-left text-slate-400 font-normal py-3">Period totals</th>
-        {scenarios.map((s,i) => <th key={s.index} style={{color:palette[i] === "#57b3d9" ? "#1b749a" : palette[i]}} className="pl-4">{duration(s)} · {fmt(s.battery.capacityMWh)} MWh</th>)}</tr></thead>
+        {scenarios.map((s,i) => <th key={s.index} style={{color:palette[i]}} className="pl-4">{duration(s)} · {fmt(s.battery.capacityMWh)} MWh</th>)}</tr></thead>
       <tbody>{rows.filter(([,k],i)=>(scenarios.length>1 || i<8)&&(!['buyPrice','sellPrice'].includes(k)||scenarios.some(s=>s[k]!==null))).map(([label, key]) => <tr key={key} className={'border-t border-white/10 ' + (key === 'wearAdjustedMargin' ? 'bg-sky-400/10 font-semibold text-sky-200' : '')}>
         <td className="text-left py-2">{label}</td>
         {scenarios.map(s => <td key={s.index} className="pl-4">{fmt(s[key])}</td>)}
@@ -78,11 +78,11 @@ function Comparison({ scenarios }: { scenarios: Scenario[] }) {
         <CartesianGrid vertical={false} stroke="#e0e7ef"/><XAxis dataKey="label" tick={tick} minTickGap={16}/>
         <YAxis tick={tick} tickFormatter={fmt} width={66}/>
         <Tooltip cursor={{fill:'#eef5fc'}} contentStyle={tooltip} formatter={v => fmt(Number(v))}/>
-        {incremental ? <Bar dataKey="value" name="€/added MWh" fill="#57B3D9" maxBarSize={80}/> :
+        {incremental ? <Bar dataKey="value" name="€/added MWh" fill="#126d90" maxBarSize={80}/> :
           scenarios.map((s,i) => <Bar key={s.index} name={duration(s)} dataKey={String(s.index)} maxBarSize={62} fill={palette[i]}/>)}
       </BarChart>
     </ResponsiveContainer>
-    {!incremental && <div className="flex flex-wrap justify-center gap-6 text-sm">{scenarios.map((s,i) => <span key={s.index} style={{color:palette[i] === "#57b3d9" ? "#1b749a" : palette[i]}}>● {duration(s)}</span>)}</div>}
+    {!incremental && <div className="flex flex-wrap justify-center gap-6 text-sm">{scenarios.map((s,i) => <span key={s.index} style={{color:"#002c5f"}}><span style={{color:palette[i]}}>●</span> {duration(s)}</span>)}</div>}
   </>;
 }
 

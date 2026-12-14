@@ -115,14 +115,14 @@ export function Strategies({info,good,size,carry}:{info:JointInfo;good:Scenario[
             <option value="day">Daily</option><option value="month">Monthly</option><option value="season">Seasonal</option>
           </select>
         </div>
-        <div className="keyline"><span><i style={{background:'#9cb6cf'}}/>Day-ahead only</span><span><i style={{background:'#155cb4'}}/>With reserves</span></div>
+        <div className="keyline"><span><i style={{background:'#557694'}}/>Day-ahead only</span><span><i style={{background:'#155cb4'}}/>With reserves</span></div>
         <ResponsiveContainer width="100%" height={196}>
           <BarChart data={[...periods.values()]} margin={{right:12,top:8}}>
             <CartesianGrid vertical={false} stroke="#e1e9f1"/>
             <XAxis dataKey="label" tick={chartTick} minTickGap={20}/><YAxis width={53} tick={chartTick} tickFormatter={compact}/>
-            <ReferenceLine y={0} stroke="#aabbcb"/>
+            <ReferenceLine y={0} stroke="#536b82"/>
             <Tooltip contentStyle={tip} formatter={v=>euro(Number(v))} labelFormatter={(v,items)=>v+' · '+items[0]?.payload.days+' days'}/>
-            <Bar dataKey="base" name="Day-ahead" fill="#9cb6cf" maxBarSize={38} isAnimationActive={false}/>
+            <Bar dataKey="base" name="Day-ahead" fill="#557694" maxBarSize={38} isAnimationActive={false}/>
             <Bar dataKey="margin" name="With reserves" fill="#155cb4" maxBarSize={38} isAnimationActive={false}/>
           </BarChart>
         </ResponsiveContainer>

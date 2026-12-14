@@ -2,7 +2,7 @@ import {fields, validCosts} from './screen';
 import type {Costs, SearchInputs} from '../types';
 
 export function sameTerms(a:Costs,b:Costs){
-  return a.mode===b.mode && a.illustrative===b.illustrative && fields.every(([key])=>a[key]===b[key]);
+  return a.mode===b.mode && a.illustrative===b.illustrative && fields.every(([key])=>key==='variable'?(a.variable??0)===(b.variable??0):a[key]===b[key]);
 }
 
 export function previewSearch({stepMW,budget,costs}:SearchInputs,limit:number,hours:number[],joint:boolean){
@@ -11,7 +11,7 @@ export function previewSearch({stepMW,budget,costs}:SearchInputs,limit:number,ho
   if(!(stepMW>=.01&&stepMW<=limit&&count<=24))return fail('Choose a step within the grid limit for up to 24 power levels.');
   if(joint&&stepMW<1)return fail('Reserve bids require a power step of at least 1 MW.');
   if(!(budget>0&&budget<=1e12))return fail('Enter a positive investment budget.');
-  if(!validCosts(costs)||fields.some(([key])=>costs[key]==null))
+  if(!validCosts(costs)||fields.some(([key])=>key!=='variable'&&costs[key]==null))
     return fail('Complete all costs, percentages and project life. Enter 0 for a known zero cost.');
   let tested=0;
   for(let i=1;i<=count;i++){

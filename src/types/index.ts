@@ -81,7 +81,7 @@ export interface SizingState extends Omit<RunState, 'result'> {
 
 export interface Costs {
   mode?:'off'|'ceiling'|'parametric'|'quotes';offers?:Offer[];
-  energy:number|null; power:number|null; connection:number|null; fixed:number|null;
+  energy:number|null; power:number|null; connection:number|null; fixed:number|null; variable?:number;
   life:number|null; discount:number|null; availability:number|null; realisation:number|null; illustrative:boolean;
 }
 export interface SearchInputs {stepMW:number; budget:number; costs:Costs}

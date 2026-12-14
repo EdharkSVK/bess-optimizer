@@ -1,4 +1,4 @@
-import {projectCapital} from '../lib/solar';
+import {projectCapital,hybridFlows as flows} from '../lib/solar';
 import {useState} from 'react';
 import Papa from 'papaparse';
 import {marketColors,marketLabels,markets} from '../types';
@@ -9,11 +9,6 @@ import {download} from '../lib/exports';
 import {DispatchPlots,Financing,Metrics,Plot,ResultsBar} from './SolarResults';
 import MarketPreview from './MarketPreview';
 
-const flows=[
-  {key:'pvMW',label:'PV generation',color:'#ba6500'},{key:'pvExportMW',label:'Direct export',color:'#137a73'},
-  {key:'pvChargeMW',label:'PV charging',color:'#6847bc'},{key:'gridChargeMW',label:'Grid charging',color:'#1759ae'},
-  {key:'dischargeMW',label:'Discharge',color:'#bd3962'},{key:'curtailMW',label:'Curtailment',color:'#627489'}
-];
 const tabs=['Overview','Markets','Generation','Investment','Dispatch','Scenarios'];
 const energy=(x:number)=>number(x)+' MWh';
 export default function UtilityHybrid({snapshot,result}:{snapshot:SolarSnapshot;result:HybridResult}){
@@ -72,7 +67,7 @@ export default function UtilityHybrid({snapshot,result}:{snapshot:SolarSnapshot;
     {tab==='Generation'&&<>
       <Metrics items={[['Generation',energy(selected.pvMWh)],['Direct export',energy(selected.pvExportMWh)],['To battery',energy(selected.pvChargeMWh)],
         ['Curtailed',energy(selected.curtailMWh)],['PV utilisation',selected.pvMWh?number((1-selected.curtailMWh/selected.pvMWh)*100)+'%':'—']]}/>
-      <section className="size-panel"><h2>Daily generation · MWh</h2><Plot data={daily} unit="MWh" series={[{key:'pv',label:'Generation',color:'#b9650a'}]}/></section>
+      <section className="size-panel"><h2>Daily generation · MWh</h2><Plot data={daily} unit="MWh" series={[{key:'pv',label:'Generation',color:'#995100'}]}/></section>
       <section className="size-panel"><h2>Typical day · Prague time</h2><Plot data={selected.typical} unit="MW" series={flows}/></section>
     </>}
     {tab==='Investment'&&<Financing costs={costs} pv={pvMWp} mw={mw} mwh={mwh} label={cover}

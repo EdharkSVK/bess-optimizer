@@ -1,3 +1,4 @@
+import {chartColors,chartTick} from '../lib/format';
 import { useState } from 'react';
 import { Download } from 'lucide-react';
 import Papa from 'papaparse';
@@ -12,9 +13,9 @@ interface Props {
   label: string;
 }
 
-const medianColor = '#5eead4';
-const rangeColor = '#94a3b8';
-const ticks = { fill: '#94a3b8', fontSize: 11 };
+const medianColor = chartColors.teal;
+const rangeColor = chartColors.axis;
+const ticks = chartTick;
 const axisCurrency = new Intl.NumberFormat('en-IE', {
   style: 'currency', currency: 'EUR', notation: 'compact', maximumFractionDigits: 1,
 });
@@ -81,14 +82,14 @@ export default function BtmEarningsChart({ earnings, annualMedian, label }: Prop
       aria-label={`${daily ? 'Cumulative earnings by day' : 'Earnings by weather year'} with median and minimum to maximum range`}>
       <ResponsiveContainer width="100%" height="100%" minWidth={0}>
         <ComposedChart data={rows} margin={{ top: 8, right: 14, bottom: 4, left: 3 }}>
-          <CartesianGrid vertical={false} stroke="#26344a" strokeDasharray="3 5" />
+          <CartesianGrid vertical={false} stroke={chartColors.grid} strokeDasharray="3 5" />
           <XAxis dataKey="period" ticks={xTicks} tick={ticks} minTickGap={18} tickMargin={9} axisLine={false}
             tickLine={false} padding={{ left: 5, right: 5 }}
             tickFormatter={period => daily ? formatPeriod(String(period), fullCalendar ? monthName : dayName) : String(period)} />
           <YAxis width={66} tick={ticks} tickLine={false} axisLine={false} domain={['auto', 'auto']}
             tickFormatter={value => axisCurrency.format(Number(value))} />
-          <ReferenceLine y={0} stroke="#475569" />
-          <Tooltip cursor={{ stroke: '#94a3b8', strokeDasharray: '3 4' }} content={({ active, label: point }) => {
+          <ReferenceLine y={0} stroke={chartColors.zero} />
+          <Tooltip cursor={{ stroke: chartColors.axis, strokeDasharray: '3 4' }} content={({ active, label: point }) => {
             const row = periods.get(String(point));
             if (!active || !row) return null;
             return <div className="space-y-1 rounded-lg border border-slate-600 bg-slate-950/95 px-3 py-2 text-sm shadow-lg">
@@ -108,8 +109,8 @@ export default function BtmEarningsChart({ earnings, annualMedian, label }: Prop
       </ResponsiveContainer>
     </div>
     <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-400">
-      <span className="inline-flex items-center gap-2"><span className="w-5 border-t-2 border-teal-300" /> Median</span>
-      <span className="inline-flex items-center gap-2"><span className="h-2.5 w-5 border-y border-dashed border-slate-400 bg-teal-300/15" /> Minimum to maximum</span>
+      <span className="inline-flex items-center gap-2"><span className="w-5 border-t-2 border-teal-700" /> Median</span>
+      <span className="inline-flex items-center gap-2"><span className="h-2.5 w-5 border-y border-dashed border-slate-600 bg-teal-300/15" /> Minimum to maximum</span>
     </div>
   </section>;
 }

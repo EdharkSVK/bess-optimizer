@@ -1,3 +1,4 @@
+import {chartColors,chartTick,tip} from '../lib/format';
 import { useState } from 'react';
 import Papa from 'papaparse';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -46,12 +47,11 @@ export function FlowChart({ rows, series, unit }: { rows: PlotRow[]; series: Ser
   return <div className="h-[330px] w-full" role="img" aria-label={series.map(s => s.label).join(', ') + ' by delivery time'}>
     <ResponsiveContainer width="100%" height="100%" minWidth={0}>
       <LineChart data={rows} margin={{ top: 14, right: 18, bottom: 0, left: 8 }}>
-        <CartesianGrid stroke="#26344a" strokeDasharray="3 5" vertical={false} />
-        <XAxis dataKey="datetime" minTickGap={36} tick={{ fill: '#94a3b8', fontSize: 11 }}
+        <CartesianGrid stroke={chartColors.grid} strokeDasharray="3 5" vertical={false} />
+        <XAxis dataKey="datetime" minTickGap={36} tick={chartTick}
           tickFormatter={v => `${String(v).slice(5, 10)} ${String(v).slice(11, 16)}`} />
-        <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} label={{ value: unit, angle: -90, position: 'insideLeft', fill: '#94a3b8' }} />
-        <Tooltip contentStyle={{ background: '#0f172a', border: '1px solid #475569', borderRadius: 8 }}
-          labelStyle={{ color: '#e2e8f0' }} labelFormatter={v => String(v).slice(0, 16).replace('T', ' ') + ' UTC'} />
+        <YAxis tick={chartTick} label={{ value: unit, angle: -90, position: 'insideLeft', fill: chartColors.axis }} />
+        <Tooltip contentStyle={tip} labelFormatter={v => String(v).slice(0, 16).replace('T', ' ') + ' UTC'} />
         <Legend />
         {series.map(s => <Line key={s.key} type="linear" dataKey={s.key} name={s.label} stroke={s.color}
           dot={false} strokeWidth={1.8} isAnimationActive={false} />)}
@@ -78,6 +78,6 @@ export function Dispatch({ rows, series, filename, pageSize }: {
     </div>
     <FlowChart rows={rows.slice(page * pageSize, (page + 1) * pageSize)} series={series} unit="MW" />
     {rows.some(row => 'socMWh' in row) && <FlowChart rows={rows.slice(page * pageSize, (page + 1) * pageSize)}
-      series={[{ key: 'socMWh', label: 'End-of-interval state of charge', color: '#c4b5fd' }]} unit="MWh" />}
+      series={[{ key: 'socMWh', label: 'End-of-interval state of charge', color: chartColors.purple }]} unit="MWh" />}
   </div>;
 }

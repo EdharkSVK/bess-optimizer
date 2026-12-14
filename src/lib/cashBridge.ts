@@ -12,7 +12,7 @@ export function cashBridge(s:Scenario,fin:EconomicRow|undefined,services:Service
   if(fin){
     const adjustment=fin.operating-s.wearAdjustedMargin;
     if(Math.abs(adjustment)>1e-8)flows.push({name:'Capture & uptime',value:adjustment,color:'#69788e'});
-    if(fin.fixed!=null)flows.push({name:'Fixed OPEX',value:-fin.fixed,color:'#b0523e'});
+    if(fin.fixed!=null)flows.push({name:'OPEX',value:-fin.fixed,color:'#b0523e'});
     if(fin.capitalCharge!=null)flows.push({name:'Capital recovery',value:-fin.capitalCharge,color:'#914533'});
   }
   let sum=0;

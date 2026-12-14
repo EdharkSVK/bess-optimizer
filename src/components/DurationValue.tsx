@@ -35,7 +35,7 @@ export function DurationValue({data,good,inspect,invest,chosen,pick}:{chosen:num
           <YAxis tick={chartTick} tickFormatter={compact} width={62}/>
           <Tooltip contentStyle={tip} labelFormatter={v=>v+' h'} formatter={v=>[number(Number(v)),key==='margin'?'EUR':key==='marginal'?'EUR / added MWh':measures[metric]]}/>
           <ReferenceLine x={item.hours} stroke="#64829e" strokeDasharray="4 4"/>
-          {bar?<Bar dataKey={key} fill="#168bc2" maxBarSize={62} isAnimationActive={false}/>:
+          {bar?<Bar dataKey={key} fill="#126d90" maxBarSize={62} isAnimationActive={false}/>:
             <Line dataKey={key} strokeWidth={2.8} stroke="#07539c" dot={{r:3}} isAnimationActive={false}/>}
         </Chart>
       </ResponsiveContainer></Expand>
@@ -83,13 +83,13 @@ export function Thresholds({data,good,tests,costs}:{data:Assessment;good:Scenari
         {!!names.length&&<select aria-label="Supplier reference" value={active} onChange={e=>choose(e.target.value)}>{names.map(n=><option key={n}>{n}</option>)}</select>}
         <label className="sub">Reference €/added kWh <input type="number" step="any" min={0} style={{width:98}} value={reference} placeholder={ref==null?'Optional':String(ref)} onChange={e=>set(e.target.value)}/></label>
       </div></div>
-    <p className="sub">Maximum incremental investment assuming unchanged fixed costs, life and availability. Each ceiling repeats this period’s operating conditions. {data.base.years<.99?'Short-period illustration only. ':''}Negative limits indicate a shortfall.</p>
+    <p className="sub">Maximum incremental investment after capacity OPEX, assuming the same fixed OPEX, life and availability. Each ceiling repeats this period’s operating conditions. {data.base.years<.99?'Short-period illustration only. ':''}Negative limits indicate a shortfall.</p>
     {chart.length>1&&<Expand title="Incremental ceiling · €/kWh">
       <ResponsiveContainer width="100%" height={238}><LineChart data={chart.slice(1)} margin={{right:20,top:10}}>
         <CartesianGrid vertical={false} stroke="#dce6ef"/><XAxis dataKey="duration" tick={chartTick}/><YAxis tick={chartTick} tickFormatter={compact}/>
         <Tooltip contentStyle={tip} formatter={v=>currency(Number(v))}/>
         {ref!=null&&<ReferenceLine y={ref} ifOverflow="extendDomain" stroke="#ad5426" strokeDasharray="5 3" label={'€'+ref}/>}
-        {tests.length>0&&['low','high'].map(k=><Line key={k} dataKey={k} name={'Tested '+k} stroke="#5aaed9" strokeDasharray="4 3" isAnimationActive={false}/>)}
+        {tests.length>0&&['low','high'].map(k=><Line key={k} dataKey={k} name={'Tested '+k} stroke="#126d90" strokeDasharray="4 3" isAnimationActive={false}/>)}
         <Line dataKey="ceiling" name="Ceiling €/kWh" stroke="#002c5f" strokeWidth={3} isAnimationActive={false}/>
         {active&&<Line dataKey="quote" name={active} stroke="#13746d" strokeWidth={2} isAnimationActive={false}/>}
       </LineChart></ResponsiveContainer>

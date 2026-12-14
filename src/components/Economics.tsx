@@ -21,13 +21,13 @@ export default function EconomicsPanel({good,costs,change,data,stress,grid,alter
     <section className="size-panel inputs-panel">
       <div className="row-line"><h2>Project assumptions</h2>
         <button className="text-action" onClick={()=>change(blank)}><RotateCcw size={14}/>Reset</button></div>
-      <p className="sub">Use the same connection and fixed costs for all sizes. Enter 0 only for a known zero.</p>
+      <p className="sub">Connection and fixed OPEX apply once per design. Capacity OPEX scales with installed MWh. Enter 0 only for a known zero.</p>
       {resetBase&&<button className="text-action" onClick={resetBase}>Return to base assumptions</button>}
       <div className="case-fields">
         {fields.map(([key,label],i)=><label key={key}>{label}
-          <input type="number" min={key==='life'?1:0} max={i>=4?100:1e12} step={key==='life'?1:'any'}
-            placeholder="Required" value={costs[key]??''}
-            onChange={e=>change({...costs,[key]:e.target.value===''?null:e.target.valueAsNumber})}/>
+          <input type="number" min={key==='life'?1:0} max={i>=5?100:1e12} step={key==='life'?1:'any'}
+            placeholder="Required" value={costs[key]??(key==='variable'?0:'')}
+            onChange={e=>change({...costs,[key]:e.target.value===''?(key==='variable'?0:null):e.target.valueAsNumber})}/>
         </label>)}
       </div>
       {!validCosts(costs)&&<p role="alert">Use non-negative costs, 1–100 whole years and percentages from 0 to 100.</p>}
@@ -39,7 +39,7 @@ export default function EconomicsPanel({good,costs,change,data,stress,grid,alter
       <details className="case-help"><summary>How the screen works</summary>
         <p>Realisation discounts gross trading margin. Availability scales both realised gross and wear. These are financial sensitivities with unchanged dispatch.</p>
         <p>Annual capital recovery uses the discount rate and life. At zero discount the annual charge is CAPEX divided by life. Charges apply to eligible days divided by calendar days in each year.</p>
-        <p>Implied break-even energy costs hold power and connection fixed. The added capacity threshold assumes unchanged fixed costs. Negative headroom means other charges already exceed available margin.</p>
+        <p>Implied break-even energy costs hold power and connection fixed. The added capacity threshold includes OPEX per installed MWh. Negative headroom means other charges already exceed available margin.</p>
         <p>Wear is already deducted. Avoid counting the same degradation in replacement costs. Excludes tax, debt, fees, degradation forecasts and residual value.</p>
       </details>
     </section>
@@ -60,7 +60,7 @@ export default function EconomicsPanel({good,costs,change,data,stress,grid,alter
             <YAxis type="category" dataKey="name" width={48} tick={chartTick} axisLine={false} tickLine={false}/>
             <ReferenceLine x={0} stroke="#7292af"/>
             <Tooltip formatter={v=>[euro(Number(v)),full?'Net contribution':'Operating contribution']} contentStyle={tip} cursor={{fill:'#f2f7fc'}}/>
-            <Bar dataKey="value" maxBarSize={28} isAnimationActive={false}>{bars.map((r,i)=><Cell key={r.name} fill={r.value<0?'#b4542b':good[i]===leader?'#084a94':'#56aace'}/>)}</Bar>
+            <Bar dataKey="value" maxBarSize={28} isAnimationActive={false}>{bars.map((r,i)=><Cell key={r.name} fill={r.value<0?'#b4542b':good[i]===leader?'#084a94':'#126d90'}/>)}</Bar>
           </BarChart>
         </ResponsiveContainer>}
         <p className="sub">EUR · {good[0].daily.length} eligible days · {data?.years.toFixed(3)??'—'} years of charges. Historical screening before tax and financing. Results apply only to these dates.</p>
@@ -71,7 +71,7 @@ export default function EconomicsPanel({good,costs,change,data,stress,grid,alter
         <div className="overflow-auto"><table className="case-table"><thead><tr><th>Selected period</th>{good.map(s=><th key={s.index}>{hours(s)}</th>)}</tr></thead>
           <tbody>{([
             ['Operating after wear','operating'],['Upfront capital','capex'],['Capital per year','annual'],
-            ['Capital charge in period','capitalCharge'],['Fixed OPEX in period','fixed'],['Net contribution','net'],
+            ['Capital charge in period','capitalCharge'],['OPEX in period','fixed'],['Net contribution','net'],
             ['Net change vs prior size','change'],['Break-even CAPEX','maxCapex'],['Energy ceiling · €/kWh','maxUnit'],
             ['Added capacity ceiling · €/kWh','extra'],['Required gross realisation','required']
           ] as const).map(([label,key])=><tr key={key} className={key==='net'?'emphasis':''}><th>{label}</th>

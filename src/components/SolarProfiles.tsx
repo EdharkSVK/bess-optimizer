@@ -3,7 +3,7 @@ import {Check,Download,Upload,X} from 'lucide-react';
 import {CartesianGrid,Line,LineChart,ResponsiveContainer,Tooltip,XAxis,YAxis,Legend} from 'recharts';
 import {getProfile,type Technology,type ProfileInfo,type Overrides} from '../lib/solar';
 import {request} from '../lib/api';
-import {chartTick,tip} from '../lib/format';
+import {chartColors,chartTick,tip} from '../lib/format';
 import {number} from '../lib/solarUi';
 import {download} from '../lib/exports';
 
@@ -28,7 +28,7 @@ export function ProfileRow({kind,info,source,onChange,working,required}:{
     download(kind+'-example.csv',rows.join('\n'));
   }
   return <div className="dataset-row" data-included={!!info||!!source}>
-    <div className="dataset-name"><span className="dataset-check" style={{background:pv?'#b9650a':'#155cb4'}}><Check size={14}/></span>
+    <div className="dataset-name"><span className="dataset-check" style={{background:pv?'#995100':'#155cb4'}}><Check size={14}/></span>
       <span><b>{label}</b><small>{pv?'Capacity factor':'MW'} · {info?.minutes??60} min</small></span></div>
     <div className="dataset-origin">{info?.filename||source||'Upload required'}</div>
     <div className="dataset-actions">
@@ -79,8 +79,8 @@ export function ProfilePreview({tech,year,site,profiles,power,annual,btm}:{
       <LineChart data={rows} margin={{right:12,top:8}}>
         <CartesianGrid stroke="#e1e9f1" vertical={false}/><XAxis dataKey="hour" tick={chartTick} minTickGap={20}/>
         <YAxis tick={chartTick} width={48}/><Tooltip contentStyle={tip} formatter={v=>number(Number(v))+' MW'}/><Legend/>
-        <Line dataKey="pv" name="PV generation" stroke="#bc6500" strokeWidth={2.5} dot={false} isAnimationActive={false}/>
-        {btm&&<Line dataKey="load" name="Consumption" stroke="#155cb4" strokeWidth={2.5} dot={false} isAnimationActive={false}/>}
+        <Line dataKey="pv" name="PV generation" stroke={chartColors.pv} strokeWidth={2.5} dot={false} isAnimationActive={false}/>
+        {btm&&<Line dataKey="load" name="Consumption" stroke={chartColors.navy} strokeWidth={2.5} dot={false} isAnimationActive={false}/>}
       </LineChart>
     </ResponsiveContainer>
     <div className="row-line sub"><span>PV generation · {solar?number(solar.total*power)+' MWh':'—'}</span>

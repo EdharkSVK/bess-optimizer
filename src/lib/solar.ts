@@ -1,3 +1,4 @@
+import {chartColors} from './format';
 import { request } from './api';
 import type { Market } from '../types';
 
@@ -123,11 +124,13 @@ export interface ProfileInfo {
 }
 export type Overrides=Partial<Record<'pv'|'load',ProfileInfo>>;
 export type ProjectCosts = {
+  existingPV?:boolean; connection?:number; fixed?:number;
   pvCapexPerMWp:number; batteryCapexPerMW:number; batteryCapexPerMWh:number;
   pvOpexPerMWpYear:number; batteryOpexPerMWhYear:number;
   pvLifeYears:number; batteryLifeYears:number; discountRate:number;
 };
 export interface SolarSettings {
+  search?:SolarSearch|null;
   technology:Technology; battery:import('../types').BessParameters; costs?:ProjectCosts|null;
   pvMWp?:number; importLimitMW?:number; exportLimitMW?:number|null; charging?:'pv'|'pv_grid';
   studyMode?:'historical'|'weather'; priceYear?:number|null;
@@ -137,11 +140,45 @@ export interface SolarSettings {
 }
 export interface SolarSnapshot {
   kind:SolarKind; name:string; study?:import('../types').StudyPreview|null;
-  settings:SolarSettings; profiles:Overrides; run:Job<BtmResult|HybridResult>;
+  settings:SolarSettings; profiles:Overrides; run:Job<BtmResult|HybridResult|SolarSearchResult>;
 }
-export type SaveSolar = {runId:string; name:string; saved:(name:string)=>void};
+export type SaveSolar = {pricing?:Pricing; runId:string; name:string; saved:(name:string)=>void};
 export const solarNames={hybrid:'PV + BESS',btm:'BtM'};
 
 export function projectCapital(costs:ProjectCosts,pv:number,mw:number,mwh:number){
-  return pv*costs.pvCapexPerMWp+mw*costs.batteryCapexPerMW+mwh*costs.batteryCapexPerMWh;
+  return (costs.existingPV?0:pv*costs.pvCapexPerMWp)+batteryCapital(costs,mw,mwh);
 }
+export function batteryCapital(costs:ProjectCosts,mw:number,mwh:number){
+  return mw*costs.batteryCapexPerMW+mwh*costs.batteryCapexPerMWh+(mw||mwh?costs.connection??0:0);
+}
+
+export interface SolarSearch {
+  unit:'MW'|'%'; limit:number; step:number; durations:number[]; budget:number|null; refine:boolean;
+}
+export interface SolarCell {
+  id:number; mw:number; mwh:number; hours:number; tested:boolean; eligible:boolean;
+  capex:number; projectCapex:number; opex:number; capitalCharge:number;
+  operating?:number; wear?:number; discharge?:number; curtail?:number;
+  increment?:number; net?:number; projectNet?:number; irrPercent?:number|null; paybackYears?:number|null;
+}
+export interface SolarRanking {
+  cells:SolarCell[]; top:number[]; frontier:number[]; winner:number; untested:number;
+  basis:'site'|'historical'|'weather'; annualYears:number; period:number; pv:number; cached:number; evaluations:number;
+}
+export interface SolarSearchResult {
+  search:SolarRanking; sites?:string[]; years:number[]|{year:number;dates:string[]}[];
+  coverage?:HybridResult['coverage']; scenarioCount?:number; gridBill?:number;
+}
+export type Pricing={costs:ProjectCosts;budget:number|null};
+
+export const hybridFlows=[
+  {key:'pvMW',label:'PV generation',color:chartColors.pv},{key:'pvExportMW',label:'Direct export',color:'#137a73'},
+  {key:'pvChargeMW',label:'PV charging',color:chartColors.purple},{key:'gridChargeMW',label:'Grid charging',color:chartColors.blue},
+  {key:'dischargeMW',label:'Discharge',color:chartColors.pink},{key:'curtailMW',label:'Curtailment',color:'#627489'}
+];
+
+export const btmFlows = [
+  { key: 'loadMW', label: 'Site load', color: chartColors.navy }, { key: 'pvMW', label: 'PV generation', color: chartColors.pv },
+  { key: 'pvChargeMW', label: 'PV charging', color: chartColors.purple }, { key: 'batteryToLoadMW', label: 'Battery to load', color: chartColors.teal },
+  { key: 'importMW', label: 'Grid import', color: chartColors.blue }, { key: 'exportMW', label: 'Grid export', color: chartColors.pink },
+];

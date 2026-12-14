@@ -487,3 +487,17 @@ button.day-row:hover,.library-item:hover {background:#eff7ff}
   .solar-space .metrics strong {font-size:16px}
   .solar-space .solar-metrics:has(>div:nth-child(3):last-child) {grid-template-columns:1fr}
 }
+
+/* Keep chart labels legible independently of series colours. */
+:is(.flex-study,.other-space) .recharts-legend-item-text,
+:is(.flex-study,.other-space) .recharts-tooltip-label {color:#002c5f!important;font-weight:550}
+:is(.flex-study,.other-space) .recharts-cartesian-axis-tick-value {fill:#465e77}
+:is(.flex-study,.other-space) .recharts-legend-item {padding-bottom:3px}
+.solar-reprice summary,.solar-space details.size-panel summary {cursor:pointer;color:var(--navy);font-weight:600}
+.solar-reprice .case-fields {grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr));align-items:end}
+.solar-reprice>label {max-width:290px}
+.solar-space .size-panel {scroll-margin-top:95px}
+.solar-space .shortlist th {white-space:normal;min-width:145px}
+.solar-space .shortlist th:first-child {min-width:125px}
+.solar-space .setup-layout .case-fields {align-items:end}
+@media(min-width:761px){.live-costs {grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}}

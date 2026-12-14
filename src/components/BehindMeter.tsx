@@ -1,4 +1,4 @@
-import {projectCapital} from '../lib/solar';
+import {projectCapital,btmFlows as flowSeries} from '../lib/solar';
 import {useMemo,useState} from 'react';
 import {btmMetrics,type BtmDetail,type BtmEnergyFlows,type BtmMetric,type BtmResult,type SolarSnapshot} from '../lib/solar';
 import {action,field,money,number,secondary,useSolarJob} from '../lib/solarUi';
@@ -11,11 +11,6 @@ import {download} from '../lib/exports';
 
 const panel='size-panel';
 const tabs=['Overview','Consumption','Sizing','Investment','Dispatch','Scenarios'];
-const flowSeries = [
-  { key: 'loadMW', label: 'Site load', color: '#002c5f' }, { key: 'pvMW', label: 'PV generation', color: '#ba6500' },
-  { key: 'pvChargeMW', label: 'PV charging', color: '#6847bc' }, { key: 'batteryToLoadMW', label: 'Battery to load', color: '#077665' },
-  { key: 'importMW', label: 'Grid import', color: '#1759ae' }, { key: 'exportMW', label: 'Grid export', color: '#bd3962' },
-];
 const energyViews = [
   ['average', 'All-scenario average'], ['range', 'Selected interval'], ['day', 'Exact day'],
 ] as const;

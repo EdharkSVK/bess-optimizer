@@ -127,7 +127,7 @@ function App() {
     (params.maxCyclesPerDay === null || (Number.isFinite(params.maxCyclesPerDay) && params.maxCyclesPerDay >= 0));
 
   const terms=automatic||withCosts?search.costs:blank;
-  const validTerms=validCosts(terms)&&(!(automatic||withCosts)||fields.every(([k])=>terms[k]!=null));
+  const validTerms=validCosts(terms)&&(!(automatic||withCosts)||fields.every(([k])=>k==='variable'||terms[k]!=null));
   const attached=[...Object.keys(files),...Object.keys(priceFiles),...(uploads.length?['combined']:[])];
   const needed=missing.filter(k=>!attached.includes(k));
   const assumptions={params,operation,search,sizes,automatic,compare,withCosts};
@@ -543,7 +543,7 @@ function App() {
             [(automatic?'Up to ':'')+params.maxPowerMW+' MW · '+durations.map(h=>+h.toFixed(3)+' h').join(' / '),
               +(params.roundtripEfficiency*100).toFixed(2)+'% efficiency · €'+params.wearCostPerMWh+'/MWh wear · '+(standalone?operation.carry?'Overnight carry':operation.target+'% daily target':'Daily reset')],
             [automatic?money(search.budget)+' budget':withCosts?'Parametric costs':'Operating margin only',
-              automatic||withCosts?money(terms.energy)+'/kWh · '+money(terms.power)+'/kW · '+money(terms.fixed)+'/year fixed'+(terms.illustrative?' · Illustrative':''):'Costs can be added later']
+              automatic||withCosts?money(terms.energy)+'/kWh · '+money(terms.power)+'/kW · '+money(terms.fixed)+'/year fixed'+(terms.variable?' · '+money(terms.variable)+'/MWh/year':'')+(terms.illustrative?' · Illustrative':''):'Costs can be added later']
           ].map(([label,detail],i)=><div key={i} className="review-row"><div><strong>{label}</strong><p className="sub">{detail}</p></div>
             <button className="text-action" disabled={busy} onClick={()=>navigate(i)}>Edit {steps[i]}</button></div>)}
           {joint&&<p className="sub">{options.blockMinutes} min commitments · {options.calls&&options.services.some(s=>s!=='fcr')?'With aFRR activation':'Capacity only'}</p>}

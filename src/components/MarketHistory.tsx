@@ -8,7 +8,7 @@ import {annualStats} from '../lib/workspace';
 import {Expand} from './StudyTools';
 import type {Benchmark,HistorySeries,MarketQuery} from '../types';
 
-const colors=['#002c5f','#118cbd','#097563','#ab532f','#724ca0'];
+const colors=['#002c5f','#126d90','#097563','#ab532f','#724ca0'];
 const zones=['CZ','DE-LU','AT','PL','SK'];
 const thisYear=Number(new Intl.DateTimeFormat('en-GB',{year:'numeric',timeZone:'Europe/Prague'}).format(new Date()));
 const metrics={margin:'Margin · €',perMW:'€/MW',perMWh:'€/MWh installed',noTopTen:'Excluding top 10 days · €',compressed:'Reduced spreads · €',extra:'Incremental limit · €/kWh'};

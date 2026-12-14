@@ -10,19 +10,30 @@ from datetime import timezone
 import time
 from datetime import datetime
 from typing import Literal
+from threading import Event
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
-from .btm import BtmRequest, Inputs, candidate_sizes, evaluate, run_btm
+from .solar_search import DispatchCache, design, prepare_search, reprice
+from .btm import BtmRequest, Costs, Inputs, candidate_sizes, evaluate, run_btm
 from .engine import CalculationError, solver_info
 from .hybrid import HybridRequest, hybrid_day, new_solver, prepare_hybrid, pv_quarters, run_hybrid
 from .profiles import ProfileCatalog, replay_load
 from .library import database, Name
 from .solar_inputs import parse_profile, summary, StudyProfiles
 from .screening import ScreenRequest, screen
+
+
+class Pricing(Inputs):
+    costs: Costs
+    budget: float | None = Field(default=None, ge=0, le=1e12)
+
+
+class SolarSave(Name):
+    pricing: Pricing | None = None
 
 
 class BtmDetail(Inputs):
@@ -32,6 +43,7 @@ class BtmDetail(Inputs):
 
 
 class HybridDetail(Inputs):
+    candidate: int | None = Field(default=None, ge=0)
     year: int
     date: str
 
@@ -55,6 +67,45 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
                 raise HTTPException(404, detail="Completed solar study unavailable. Run the study again.")
             record["touched"] = time.monotonic()
             return record["_context"]
+
+    cache = DispatchCache()
+
+    def start_search(kind, context, coverage=None):
+        cancel = Event()
+        try:
+            total, work = prepare_search(context, coverage, cache, cancel)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return enqueue(kind, total, work, context, cancel)
+
+    @app.post("/api/solar/{run_id}/cancel")
+    def cancel_search(run_id: str):
+        with lock:
+            row = runs.get(run_id)
+            if not row or not row.get("_cancel") or row["status"] not in ("queued", "running"):
+                raise HTTPException(404, "Active solar search unavailable.")
+            row["_cancel"].set()
+        return {"cancelled": True}
+
+    def search_result(run_id):
+        with lock:
+            cleanup()
+            row = runs.get(run_id)
+            if (not row or row["status"] != "completed" or row["kind"] not in ("hybrid", "btm")
+                    or "search" not in row["result"]):
+                raise HTTPException(404, "Completed solar search unavailable.")
+            row["touched"] = time.monotonic()
+            return row["result"]["search"]
+
+    def selected(run_id, request, index):
+        cells = search_result(run_id)["cells"]
+        if index is None or index >= len(cells) or not cells[index]["tested"]:
+            raise HTTPException(422, "Select a tested design.")
+        return design(request, cells[index])
+
+    @app.post("/api/solar/{run_id}/price")
+    def price(run_id: str, body: Pricing):
+        return reprice(search_result(run_id), body.costs, body.budget)
 
     uploads = app.state.profile_uploads
 
@@ -113,7 +164,7 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
         return StudyProfiles(pv, loads, overrides)
 
     @app.post("/api/solar/{run_id}/save", status_code=201)
-    def save_solar(run_id: str, body: Name):
+    def save_solar(run_id: str, body: SolarSave):
         with lock:
             cleanup()
             row = runs.get(run_id)
@@ -121,6 +172,13 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
                 raise HTTPException(404, "Completed solar study unavailable.")
             kind, result = row["kind"], row["result"]
             request, source, scenarios, frozen = row["_context"]
+        if body.pricing:
+            if not request.search:
+                raise HTTPException(422, "Only automatic searches support repricing.")
+            terms = body.pricing
+            result = dict(result, search=reprice(result["search"], terms.costs, terms.budget))
+            request = request.model_copy(update={"costs": terms.costs,
+                "search": request.search.model_copy(update={"budget": terms.budget})})
         hybrid = kind == "hybrid"
         years = list(scenarios) if hybrid else source
         dates = sorted({d for days in scenarios.values() for d in days}) if hybrid else []
@@ -194,6 +252,8 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
             raise HTTPException(422, "Select matching PV and consumption profiles.")
         if body.loadProfileId and not body.rescaleLoad:
             body = body.model_copy(update={"annualLoadMWh": frozen.overrides["load"]["total"]})
+        if body.search:
+            return start_search("btm", (body, years, sites, frozen))
         return enqueue("btm", len(years) * len(sites), lambda progress: run_btm(body, frozen, years, sites, progress),
                        (body, years, sites, frozen))
 
@@ -201,13 +261,15 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
     def btm_detail(run_id: str, detail: BtmDetail):
         request, years, sites, frozen = get_context(run_id, "btm")
         candidates = candidate_sizes(request)
-        if detail.year not in years or detail.site not in sites or detail.candidate >= len(candidates):
+        if detail.year not in years or detail.site not in sites or (not request.search and detail.candidate >= len(candidates)):
             raise HTTPException(422, detail="The selected scenario was not included in this study.")
+
+        size = selected(run_id, request, detail.candidate) if request.search else candidates[detail.candidate][1]
 
         def work(_progress):
             factor = frozen.pv(request.technology, detail.year)
             load = replay_load(frozen.loads()[detail.site], detail.year, request.annualLoadMWh)
-            return evaluate(request, candidates[detail.candidate][1], detail.year, load, factor, detail=True)
+            return evaluate(request, size, detail.year, load, factor, detail=True)
 
         return enqueue("detail", 1, work)
 
@@ -228,6 +290,8 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
             raise HTTPException(422, detail=str(exc)) from exc
         except CalculationError as exc:
             raise HTTPException(503, detail=str(exc)) from exc
+        if body.search:
+            return start_search("hybrid", (body, study, scenarios, frozen), coverage)
         return enqueue("hybrid", sum(len(days) for days in scenarios.values()),
                        lambda progress: run_hybrid(body, study, frozen, scenarios, coverage, progress),
                        (body, study, scenarios, frozen))
@@ -235,6 +299,8 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
     @app.post("/api/hybrid/runs/{run_id}/detail", status_code=202)
     def hybrid_detail(run_id: str, detail: HybridDetail):
         request, study, scenarios, frozen = get_context(run_id, "hybrid")
+        if request.search:
+            request = selected(run_id, request, detail.candidate)
         if detail.date not in scenarios.get(detail.year, ()):
             raise HTTPException(422, detail="The selected delivery date was not included in this scenario.")
 

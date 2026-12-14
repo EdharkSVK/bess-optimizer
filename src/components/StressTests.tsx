@@ -46,7 +46,7 @@ function Trace({url,scenario,variant,test,markets,stressDate,setStressDate}:Trac
     </div>
     <p className="sub">Days ordered by absolute change in margin after wear. Positive MW discharges to grid. Negative MW charges the battery.</p>
     <div className="keyline"><span><i style={{background:'#002c5f'}}/>Historical · {euro(scenario.daily[index].wearAdjustedMargin)}</span>
-      <span><i style={{background:'#008cb6'}}/>Stress · {euro(variant.daily[index].wearAdjustedMargin)}</span></div>
+      <span><i style={{background:'#126d90'}}/>Stress · {euro(variant.daily[index].wearAdjustedMargin)}</span></div>
     {error?<p role="alert">{error}</p>:!lines?<p role="status">Loading both schedules…</p>:
       <div className="insight-grid mt-3">{([[rate?'Capacity · €/MW/h':'Price · €/MWh','price','stress'],['Net grid power · MW','net','stressNet']] as const).map(([title,a,b])=>
         <div key={a} className="min-w-0"><h3>{title}</h3>
@@ -54,7 +54,7 @@ function Trace({url,scenario,variant,test,markets,stressDate,setStressDate}:Trac
             <CartesianGrid vertical={false} stroke="#e1e9f1"/><XAxis dataKey="time" tick={chartTick} minTickGap={23}/>
             <YAxis tick={chartTick} width={49}/><Tooltip contentStyle={tip} formatter={v=>Number(v).toFixed(2)}/>
             <Line dataKey={a} name="Historical" type="stepAfter" stroke="#002c5f" strokeWidth={2.5} dot={false} isAnimationActive={false}/>
-            <Line dataKey={b} name="Stress" type="stepAfter" stroke="#008cb6" strokeDasharray="5 3" strokeWidth={2.5} dot={false} isAnimationActive={false}/>
+            <Line dataKey={b} name="Stress" type="stepAfter" stroke="#126d90" strokeDasharray="5 3" strokeWidth={2.5} dot={false} isAnimationActive={false}/>
           </LineChart></ResponsiveContainer>
         </div>)}</div>}
   </section>;
@@ -113,7 +113,7 @@ export default function StressTests({services=[],good,tests,url,study,financial,
               const leading=leader?.net==null?'—':leader.net<=0?'All ≤ €0':hours(good.find(g=>g.index===leader.index)!);
               return <tr key={t?.id??'base'} className={t&&test===t?'emphasis':''}>
                 <th>{t?<button className="text-action" aria-pressed={test===t} onClick={()=>{focus(t.id);setStressDate('');}}>{shockLabel(t.shock)}</button>:'Historical'}
-                  <span className="risk-strip"><i style={{width:Math.abs(s.wearAdjustedMargin)/max*100+'%',background:t?'#2696c9':'#002c5f'}}/></span></th>
+                  <span className="risk-strip"><i style={{width:Math.abs(s.wearAdjustedMargin)/max*100+'%',background:t?'#126d90':'#002c5f'}}/></span></th>
                 <td title={euro(s.wearAdjustedMargin)}>{money(s.wearAdjustedMargin)}</td>
                 <td className={delta<-.005?'loss':''} title={euro(delta)}>{t?money(delta):'—'}</td>
                 <td>{money(fin?.rows[selected].net)}</td><td>{leading}</td>

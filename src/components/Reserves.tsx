@@ -83,7 +83,7 @@ function Output({r,analysis}:{r:ReserveResult;analysis:Props['analysis']}){
   const peak=r.daily.reduce((best,d)=>d.callEffectEUR>best.callEffectEUR?d:best);
   const incomplete=c.services.some(k=>r.coverage[k]!==r.blocks);
   const metrics=[['Day-ahead alone',t.baseEUR],['With reserves',t.marginEUR],['Net uplift',t.upliftEUR],['Forgone arbitrage',t.opportunityEUR]] as const;
-  const series=mode==='dispatch'?[['scheduledMW','Day-ahead','#74adce'],['actualMW','Physical','#002c5f']]:
+  const series=mode==='dispatch'?[['scheduledMW','Day-ahead','#336f99'],['actualMW','Physical','#002c5f']]:
     [['upMW','aFRR+',marketColors.up],['downMW','aFRR−',marketColors.down],['fcrMW','FCR',marketColors.fcr]];
   return <>
     <section className="size-panel space-y-3">
@@ -110,8 +110,8 @@ function Output({r,analysis}:{r:ReserveResult;analysis:Props['analysis']}){
           <CartesianGrid vertical={false} stroke="#dde7ef"/><XAxis dataKey="date" tick={chartTick} minTickGap={32}/>
           <YAxis tick={chartTick} tickFormatter={compact}/><Tooltip contentStyle={tip} formatter={v=>euro(Number(v))}/><Legend/>
           <Bar dataKey="capacityEUR" name="Fees" fill="#155cb4" stackId="a" maxBarSize={40}/>
-          <Bar dataKey="callEffectEUR" name="Net call effect" stackId="a" fill="#56afc7"/>
-          <Bar dataKey="cost" name="Forgone arbitrage" stackId="a" fill="#cb8520"/>
+          <Bar dataKey="callEffectEUR" name="Net call effect" stackId="a" fill="#13768a"/>
+          <Bar dataKey="cost" name="Forgone arbitrage" stackId="a" fill="#995100"/>
         </BarChart>
       </ResponsiveContainer>
       <div className="row-line" id="reserve-detail"><h2>Quarter-hour detail</h2><div className="flex flex-wrap gap-2">

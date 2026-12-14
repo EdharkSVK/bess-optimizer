@@ -5,7 +5,7 @@ import type { Catalog, PvProfile, Technology } from '../lib/solar';
 import { field, number, panel, secondary } from '../lib/solarUi';
 import { ErrorMessage, FlowChart } from './SolarUi';
 
-const solarSeries = [{ key: 'factor', label: 'PV capacity factor', color: '#fbbf24' }];
+const solarSeries = [{ key: 'factor', label: 'PV capacity factor', color: '#995100' }];
 const HOUR = 3600000;
 
 export default function PvProfiles({ catalog }: { catalog: Catalog }) {

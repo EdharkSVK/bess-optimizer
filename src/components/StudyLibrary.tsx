@@ -47,7 +47,7 @@ export default function StudyLibrary({runId, name, onOpen, onSave, disabled, cos
     const save = action==='save';
     const url = save ? (solar?'/api/solar/'+solar.runId:'/api/sizing/'+runId)+'/save' : '/api/library/'+target?.id;
     const method = save?'POST':action==='remove'?'DELETE':'PATCH';
-    await request(url,{method,headers:{'Content-Type':'application/json'},body:method==='DELETE'?undefined:JSON.stringify({name:title.trim(),...(save&&!solar?{costs:alternative??costs}:{})})});
+    await request(url,{method,headers:{'Content-Type':'application/json'},body:method==='DELETE'?undefined:JSON.stringify({name:title.trim(),...(save&&!solar?{costs:alternative??costs}:{pricing:solar?.pricing})})});
     if(save){if(solar)solar.saved(title.trim());else if(!alternative)onSave(title.trim());ref.current?.close();}
     else await list();
   }

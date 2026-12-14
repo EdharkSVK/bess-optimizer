@@ -1,3 +1,4 @@
+import {chartColors,chartTick,tip} from '../lib/format';
 import Papa from 'papaparse';
 import { Area, Bar, CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { download } from '../lib/exports';
@@ -5,10 +6,10 @@ import type { BtmEnergyFlows } from '../lib/solar';
 import { number, secondary } from '../lib/solarUi';
 
 const dispatchSeries = [
-  { key: 'pvToLoadMW', name: 'PV to site', color: '#fbbf24' },
-  { key: 'batteryToLoadMW', name: 'BESS discharge', color: '#2dd4bf' },
-  { key: 'exportMW', name: 'PV export', color: '#60a5fa' },
-  { key: 'batteryCharge', name: 'PV to battery', color: '#f472b6' },
+  { key: 'pvToLoadMW', name: 'PV to site', color: chartColors.pv },
+  { key: 'batteryToLoadMW', name: 'BESS discharge', color: chartColors.teal },
+  { key: 'exportMW', name: 'PV export', color: chartColors.blue },
+  { key: 'batteryCharge', name: 'PV to battery', color: chartColors.pink },
 ] as const;
 
 export default function BtmEnergyChart({ flows, filename, profile, hourlyBars }: {
@@ -43,22 +44,21 @@ export default function BtmEnergyChart({ flows, filename, profile, hourlyBars }:
       aria-label="Hourly site consumption, stacked production and export, and PV-to-battery charging in megawatts">
       <ResponsiveContainer width="100%" height="100%" minWidth={0}>
         <ComposedChart data={rows} stackOffset="sign" barCategoryGap="12%" margin={{ top: 8, right: 16, bottom: 8, left: 12 }}>
-          <CartesianGrid vertical={false} stroke="#26344a" strokeDasharray="3 5" />
-          <XAxis dataKey="hour" minTickGap={18} tick={{ fill: '#94a3b8', fontSize: 11 }}
-            label={{ value: 'UTC', position: 'insideBottomRight', offset: -5, fill: '#94a3b8', fontSize: 11 }} />
-          <YAxis tick={{ fill: '#94a3b8', fontSize: 11 }} tickFormatter={value => number(Number(value), 3)}
-            label={{ value: 'MW', angle: -90, position: 'insideLeft', fill: '#94a3b8', fontSize: 11 }} />
-          <ReferenceLine y={0} stroke="#64748b" zIndex={450} />
-          <Tooltip contentStyle={{ background: '#0f172a', border: '1px solid #475569', borderRadius: 8 }}
-            labelStyle={{ color: '#e2e8f0' }} labelFormatter={hour => `${hour} UTC`}
+          <CartesianGrid vertical={false} stroke={chartColors.grid} strokeDasharray="3 5" />
+          <XAxis dataKey="hour" minTickGap={18} tick={chartTick}
+            label={{ value: 'UTC', position: 'insideBottomRight', offset: -5, fill: chartColors.axis, fontSize: 11 }} />
+          <YAxis tick={chartTick} tickFormatter={value => number(Number(value), 3)}
+            label={{ value: 'MW', angle: -90, position: 'insideLeft', fill: chartColors.axis, fontSize: 11 }} />
+          <ReferenceLine y={0} stroke={chartColors.zero} zIndex={450} />
+          <Tooltip contentStyle={tip} labelFormatter={hour => `${hour} UTC`}
             formatter={value => typeof value === 'number' ? `${number(value, 4)} MW` : String(value)} />
           <Legend wrapperStyle={{ fontSize: 12, paddingTop: 10 }} />
           {dispatchSeries.map(({ key, name, color }) => hourlyBars
-            ? <Bar key={key} dataKey={key} stackId="production" name={name} fill={color} isAnimationActive={false} />
+            ? <Bar key={key} dataKey={key} stackId="production" name={name} fill={color} fillOpacity={0.82} isAnimationActive={false} />
             : <Area key={key} type="linear" dataKey={key} stackId={key === 'batteryCharge' ? undefined : 'production'}
                 baseValue={0} name={name}
-                stroke={color} strokeWidth={1.5} fill={color} fillOpacity={0.38} isAnimationActive={false} />)}
-          <Line dataKey="loadMW" name="Site consumption" stroke="#f1f5f9" strokeWidth={2.5} dot={false} isAnimationActive={false} />
+                stroke={color} strokeWidth={1.5} fill={color} fillOpacity={0.26} isAnimationActive={false} />)}
+          <Line dataKey="loadMW" name="Site consumption" stroke={chartColors.navy} strokeWidth={2.5} dot={false} isAnimationActive={false} />
         </ComposedChart>
       </ResponsiveContainer>
     </div>

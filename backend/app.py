@@ -67,7 +67,7 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
         if any(r["status"] in ("queued", "running") for r in runs.values()):
             raise HTTPException(409, detail="Another calculation is running. Wait for it to finish.")
 
-    def enqueue_job(kind, total, work, context=None):
+    def enqueue_job(kind, total, work, context=None, cancel=None):
         def execute_job():
             def progress(update):
                 with lock:
@@ -77,17 +77,20 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
             try:
                 result = work(progress)
             except Exception as exc:
-                LOGGER.exception("Calculation failed for run %s", run_id)
+                if not cancel or not cancel.is_set():
+                    LOGGER.exception("Calculation failed for run %s", run_id)
                 progress({"status": "failed", "error": str(exc)})
             else:
-                progress({"status": "completed", "completed": total, "result": result})
+                with lock:
+                    row = runs[run_id]
+                    row.update(status="completed", completed=row["total"], result=result, touched=time.monotonic())
 
         with lock:
             cleanup()
             ensure_idle()
             run_id = str(uuid4())
             runs[run_id] = {"runId": run_id, "kind": kind, "status": "queued", "total": total,
-                           "completed": 0, "error": None, "touched": time.monotonic(), "_context": context}
+                           "completed": 0, "error": None, "touched": time.monotonic(), "_context": context, "_cancel": cancel}
             app.state.pool.submit(execute_job)
         return {"runId": run_id}
 
@@ -199,7 +202,7 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
             record = runs.get(run_id)
             if not record:
                 raise HTTPException(404, detail="Run expired or service restarted. Validate the files and run again.")
-            return {key: value for key, value in record.items() if key not in ("touched", "_context")}
+            return {key: value for key, value in record.items() if key not in ("touched", "_context", "_cancel")}
 
     register_sizing(app, lock, studies, runs, cleanup, enqueue_job)
 
