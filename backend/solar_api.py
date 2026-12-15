@@ -32,7 +32,18 @@ class Pricing(Inputs):
     budget: float | None = Field(default=None, ge=0, le=1e12)
 
 
+class SolarView(Inputs):
+    candidate: int | None = Field(default=None, ge=0)
+    pins: list[int] = Field(default_factory=list, max_length=5)
+    tab: str = Field(default="Overview", max_length=32)
+    site: str | None = Field(default=None, max_length=100)
+    year: int | None = None
+    day: str | None = Field(default=None, max_length=10)
+    month: str | None = Field(default=None, max_length=7)
+
+
 class SolarSave(Name):
+    view: SolarView | None = None
     pricing: Pricing | None = None
 
 
@@ -70,19 +81,31 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
 
     cache = DispatchCache()
 
-    def start_search(kind, context, coverage=None):
+    def start_search(kind, context, coverage=None, estimate=False):
         cancel = Event()
         try:
-            total, work = prepare_search(context, coverage, cache, cancel)
+            total, work = prepare_search(context, coverage, cache, cancel, app.state.cache)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        if estimate:
+            return dict(total=total,limit=6000 if kind=="btm" else 50000)
         return enqueue(kind, total, work, context, cancel)
+
+    @app.post("/api/solar/{run_id}/pause")
+    def pause_search(run_id: str, paused: bool):
+        with lock:
+            row = runs.get(run_id)
+            if (not row or row.get("kind") not in ("btm", "hybrid") or not row.get("_cancel")
+                    or row["status"] not in ("queued", "running") or row["_cancel"].is_set()):
+                raise HTTPException(404, "Active solar search unavailable.")
+            row.update(paused=paused, touched=time.monotonic())
+        return {"paused": paused}
 
     @app.post("/api/solar/{run_id}/cancel")
     def cancel_search(run_id: str):
         with lock:
             row = runs.get(run_id)
-            if not row or not row.get("_cancel") or row["status"] not in ("queued", "running"):
+            if not row or row.get("kind") not in ("btm", "hybrid") or not row.get("_cancel") or row["status"] not in ("queued", "running"):
                 raise HTTPException(404, "Active solar search unavailable.")
             row["_cancel"].set()
         return {"cancelled": True}
@@ -105,7 +128,10 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
 
     @app.post("/api/solar/{run_id}/price")
     def price(run_id: str, body: Pricing):
-        return reprice(search_result(run_id), body.costs, body.budget)
+        try:
+            return reprice(search_result(run_id), body.costs, body.budget)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     uploads = app.state.profile_uploads
 
@@ -176,6 +202,8 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
             if not request.search:
                 raise HTTPException(422, "Only automatic searches support repricing.")
             terms = body.pricing
+            if getattr(request, "pvPlan", None) and terms.costs.existingPV:
+                raise HTTPException(422, "Variable PV capacity requires new PV costs.")
             result = dict(result, search=reprice(result["search"], terms.costs, terms.budget))
             request = request.model_copy(update={"costs": terms.costs,
                 "search": request.search.model_copy(update={"budget": terms.budget})})
@@ -186,7 +214,7 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
                     markets=source.preview["markets"] if hybrid else [],
                     start=dates[0] if hybrid else str(min(years)), end=dates[-1] if hybrid else str(max(years)),
                     scenarios=len(years) if hybrid else result["scenarioCount"])
-        doc = dict(schema=2, kind=kind, result=result, request=request.model_dump(),
+        doc = dict(schema=2, view=body.view.model_dump() if body.view else None, kind=kind, result=result, request=request.model_dump(),
                    study=asdict(source) if hybrid else None, profiles=frozen.pack())
         packed = gzip.compress(json.dumps(doc, allow_nan=False).encode(), 1)
         key = str(uuid4())
@@ -241,7 +269,9 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
         return enqueue("screen", total, lambda progress: screen(body, catalog, study, progress))
 
     @app.post("/api/btm/runs", status_code=202)
-    def start_btm(body: BtmRequest):
+    def start_btm(body: BtmRequest, estimate: bool = False):
+        if estimate and not body.search:
+            raise HTTPException(422, "Work estimates require sizing inputs.")
         try:
             frozen = inputs(body)
         except (ValueError, KeyError, OSError) as exc:
@@ -253,7 +283,7 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
         if body.loadProfileId and not body.rescaleLoad:
             body = body.model_copy(update={"annualLoadMWh": frozen.overrides["load"]["total"]})
         if body.search:
-            return start_search("btm", (body, years, sites, frozen))
+            return start_search("btm", (body, years, sites, frozen), estimate=estimate)
         return enqueue("btm", len(years) * len(sites), lambda progress: run_btm(body, frozen, years, sites, progress),
                        (body, years, sites, frozen))
 
@@ -274,7 +304,9 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
         return enqueue("detail", 1, work)
 
     @app.post("/api/hybrid/runs", status_code=202)
-    def start_hybrid(body: HybridRequest):
+    def start_hybrid(body: HybridRequest, estimate: bool = False):
+        if estimate and not body.search:
+            raise HTTPException(422, "Work estimates require sizing inputs.")
         with lock:
             cleanup()
             record = studies.get(body.studyId)
@@ -291,7 +323,7 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
         except CalculationError as exc:
             raise HTTPException(503, detail=str(exc)) from exc
         if body.search:
-            return start_search("hybrid", (body, study, scenarios, frozen), coverage)
+            return start_search("hybrid", (body, study, scenarios, frozen), coverage, estimate)
         return enqueue("hybrid", sum(len(days) for days in scenarios.values()),
                        lambda progress: run_hybrid(body, study, frozen, scenarios, coverage, progress),
                        (body, study, scenarios, frozen))

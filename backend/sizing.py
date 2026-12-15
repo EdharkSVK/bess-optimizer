@@ -16,7 +16,9 @@ from .engine import optimize, solver_info, CalculationError
 from .workbook import workbook
 from .library import register_library
 from .economics import Costs
-from .auto_size import Search, candidates, search_sizes
+from .auto_size import Search, candidates, search_sizes, verify
+from .reference import manifest
+from .refinement import EXTRA
 from .stress import register_tests
 from .value import enrich
 from .joint import CONTRIBUTIONS, optimize_joint, prepare, select_services, settings
@@ -50,6 +52,7 @@ class Cancelled(Exception):
 
 
 def compare(study, batteries, context, progress):
+    scoring = context.get("score_only", False)
     cache = context.get("cache")
     initial = cache.hits if cache else 0
     scenarios = []
@@ -66,7 +69,9 @@ def compare(study, batteries, context, progress):
             if context.get("operation") or context.get("joint"):
                 operation = Operation.model_validate(context.get("operation") or {})
                 result = optimize_joint(study, battery, context.get("joint"), report, operation,
-                                        compare=context.get("physical", True), cache=cache)
+                                        compare=not scoring and context.get("physical", True), cache=cache, score_only=scoring)
+            elif scoring:
+                result = optimize(study, battery, report, cache=cache, score_only=True)
             else:
                 result = (cache.calculate if cache else optimize)(study, battery, report)
         except Cancelled:
@@ -75,12 +80,18 @@ def compare(study, batteries, context, progress):
             logging.exception("Failed sizing scenario %s", index)
             scenarios.append(dict(index=index, battery=battery.model_dump(), error=str(exc)))
             continue
+        if scoring:
+            scenarios.append(dict(index=index, battery=battery.model_dump(), daily=result["daily"],
+                                  **{k: result[k] for k in ("totalRevenue", "wearCost", "wearAdjustedMargin", "cycles")}))
+            continue
         # Keep full dispatch out of polling responses and bound resident memory.
         context["details"][index] = gzip.compress(json.dumps(result, allow_nan=False).encode(), compresslevel=1)
         bought = sold = cost = receipts = 0.
         daily = []
         for day in result["daily"]:
             daily.append({k: day[k] for k in ("date", "totalRevenue", "wearCost", "wearAdjustedMargin", "cycles")})
+            if "daa" in day.get("stages", {}) and len(day["stages"]) > 1:
+                daily[-1]["matchedDayAhead"] = day["stages"]["daa"]["wearAdjustedGain"]
             if "comparison" in day:
                 daily[-1]["comparison"] = day["comparison"]
             # All amounts are signed cash flows, including financial closures.
@@ -172,7 +183,10 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
             study = record["study"]
             if not study.days:
                 raise HTTPException(422, detail="No eligible days.")
-            if len(study.days) * len(batteries) > 9500:
+            adaptive = body.search and body.search.adaptive and not preview
+            if adaptive and len(study.days) * 2 > 9500:
+                raise HTTPException(422, "Two full replays require at most 4,750 days.")
+            if not adaptive and len(study.days) * len(batteries) > 9500:
                 raise HTTPException(422, detail="Split this study into fewer than 9,501 scenario-days.")
             record["touched"] = time.monotonic()
             context = {"cache": app.state.cache, "study": study, "details": {}, "cancel": Event(), "batteries": batteries}
@@ -219,13 +233,16 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
                     result = search_sizes(study, context, progress, compare, body.search, grid, groups)
                 else:
                     result = compare(study, batteries, context, progress)
+                if not result.get("cancelled") and "reference" not in result:
+                    result["reference"] = manifest(study, context)
                 if context.get("operation"):
                     result["operation"] = context["operation"]
                 if context.get("joint"):
                     result["joint"] = context["joint"]["info"]
                 return result
 
-            return enqueue("sizing", len(study.days) * len(batteries), work, context)
+            count = len(batteries) + (EXTRA+2 if adaptive else 0)
+            return enqueue("sizing", len(study.days) * count, work, context)
 
     def lookup(run_id, complete=True):
         with lock:
@@ -265,6 +282,32 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
     def cancel(run_id: str):
         lookup(run_id, False)["_context"]["cancel"].set()
         return {"requested": True}
+
+    @app.post("/api/sizing/{run_id}/candidate/{index}", status_code=202)
+    def replay(run_id: str, index: int):
+        row = lookup(run_id)
+        ctx = row["_context"]
+        search = row["result"].get("search") or {}
+        grid = search.get("grid", [])
+        if not search.get("adaptive") or not 0 <= index < len(grid) or grid[index]["net"] is None:
+            raise HTTPException(422, "Choose a tested adaptive size.")
+        if index in ctx.get("alternatives", {}) or index in search["verified"]:
+            return {"ready": True}
+        cell = grid[index]
+        b = ctx["batteries"][0].model_copy(update=dict(maxPowerMW=cell["mw"], capacityMWh=cell["mwh"]))
+        local = dict(ctx, details={}, cancel=Event(), batteries=[b], cache=app.state.cache)
+
+        def work(progress):
+            if manifest(ctx["study"], ctx)["digest"] != row["result"]["reference"]["digest"]:
+                raise ValueError("Inputs or model changed. Rerun sizing before regenerating dispatch.")
+            result = compare(ctx["study"], [b], local, progress)
+            verify(cell, result["scenarios"][0])
+            with lock:
+                ctx.setdefault("alternatives", {})[index] = local["details"][0]
+                row["touched"] = time.monotonic()
+            return {"ready": True}
+
+        return enqueue("candidate", len(ctx["study"].days), work)
 
     @app.get("/api/sizing/{run_id}/candidate/{index}")
     def candidate(run_id: str, index: int):

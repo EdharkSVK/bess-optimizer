@@ -31,6 +31,7 @@ class DailyCache:
         self.used = 0
         self.hits = 0
         self.data = OrderedDict()
+        self.scores = OrderedDict()
 
     def close(self):
         if self.pool:
@@ -52,6 +53,38 @@ class DailyCache:
         self.data.move_to_end(key)
         self.hits += 1
         return json.loads(zlib.decompress(payload))
+
+    def independent(self, jobs, solve):
+        """Bounded ordered map for reset days. Only the parent touches the LRU."""
+        pending = deque()
+        try:
+            for key, args in jobs:
+                saved = self.recall(key)
+                task = None
+                if saved is None:
+                    if not self.pool:
+                        self.pool = ProcessPoolExecutor(self.workers, mp_context=get_context("spawn"))
+                    task = self.pool.submit(solve, *args)
+                pending.append((key, saved, task))
+                if len(pending) >= 2*self.workers:
+                    yield self._take(pending)
+            while pending:
+                yield self._take(pending)
+        except BrokenProcessPool:
+            self.close()
+            raise
+        finally:
+            for _, _, task in pending:
+                if task:
+                    task.cancel()
+
+    def _take(self, pending):
+        key, saved, task = pending.popleft()
+        if task is None:
+            return saved
+        value = task.result()
+        self.remember(key, value)
+        return value
 
     def stream(self, study, battery, path, info):
         parallel = len(study.days) >= 8 and self.workers > 1

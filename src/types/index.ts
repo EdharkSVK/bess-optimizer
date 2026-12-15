@@ -72,11 +72,11 @@ export interface Scenario {
   buyPrice: number | null; sellPrice: number | null; perMW: number; perMWh: number;
   delta: number | null; incremental: number | null; addedMWh: number | null;
   daily: (Pick<DayResult, 'date' | 'totalRevenue' | 'wearCost' | 'wearAdjustedMargin' | 'cycles'> &
-    Settlement & {sales: number; purchases: number; negativeBuys: number; negativeSales: number; buyEUR?:number; buyMWh?:number; sellEUR?:number; sellMWh?:number})[];
+    Settlement & {matchedDayAhead?:number; sales: number; purchases: number; negativeBuys: number; negativeSales: number; buyEUR?:number; buyMWh?:number; sellEUR?:number; sellMWh?:number})[];
 }
 export interface SizingState extends Omit<RunState, 'result'> {
-  kind?:string; total: number; completed: number; scenario?: number;
-  result?: { search?:SizeSearch; operation?:Operation; joint?:JointInfo; reserve?:ReserveResult; benchmark?:Benchmark; tests?:StressCase[]; cachedDays?:number; scenarios: Scenario[]; cancelled: boolean; requested: number; finished: string };
+  kind?:string; phase?:string; total: number; completed: number; scenario?: number;
+  result?: { paused?:string; search?:SizeSearch; operation?:Operation; joint?:JointInfo; reserve?:ReserveResult; benchmark?:Benchmark; tests?:StressCase[]; cachedDays?:number; scenarios: Scenario[]; cancelled: boolean; requested: number; finished: string };
 }
 
 export interface Costs {
@@ -84,7 +84,7 @@ export interface Costs {
   energy:number|null; power:number|null; connection:number|null; fixed:number|null; variable?:number;
   life:number|null; discount:number|null; availability:number|null; realisation:number|null; illustrative:boolean;
 }
-export interface SearchInputs {stepMW:number; budget:number; costs:Costs}
+export interface SearchInputs {adaptive?:boolean; screenMinutes?:number|null; stepMW:number; budget:number; costs:Costs}
 export interface SearchConfig extends SearchInputs {limitMW:number; durations:number[]}
 export interface Candidate {
   mw:number; mwh:number; hours:number; capex:number; eligible:boolean;
@@ -94,7 +94,7 @@ export interface Candidate {
 export interface RankedCell extends Candidate {id:number; tested:boolean}
 export interface Ranking {cells:RankedCell[]; top:number[]; frontier:number[]; untested:number; current:boolean; annualYears:number}
 export interface SizeSearch extends SearchConfig {
-  allDispatch?:boolean;
+  seedCount?:number; verified?:number[]; allDispatch?:boolean;
   grid:Candidate[]; tested:number; index:number; positive:boolean; annualYears:number
 }
 export interface EconomicRow {

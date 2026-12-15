@@ -6,6 +6,7 @@ import {request} from '../lib/api';
 import {chartTick,compact,euro,tip} from '../lib/format';
 import {Popover} from './StudyTools';
 import type {PeriodGrain} from '../lib/resultViews';
+import {SizeCurve} from './SizeCurve';
 import StudyResults from './StudyResults';
 
 const fmt=(x:number)=>x.toLocaleString('en-GB',{maximumFractionDigits:4});
@@ -13,8 +14,15 @@ export function SearchSetup({value,change,automatic=true}:{automatic?:boolean;va
   const {costs}=value;
   return <div className="space-y-3">
     {automatic&&<div className="case-fields">{([['stepMW','Power step · MW'],['budget','Budget · €']] as const).map(([k,label])=>
+      k==='stepMW'&&value.adaptive?<details key={k}><summary>Starting grid · {fmt(value.stepMW)} MW step</summary>
+        <label>{label}<input type="number" step="any" min=".01" value={Number.isFinite(value[k])?value[k]:''}
+          onChange={e=>change({...value,stepMW:e.target.valueAsNumber})}/></label></details>:
       <label key={k}>{label}<input type="number" step="any" min=".01" placeholder="Required"
         value={Number.isFinite(value[k])?value[k]:''} onChange={e=>change({...value,[k]:e.target.valueAsNumber})}/></label>)}</div>}
+    {automatic&&value.adaptive&&<details><summary>Screening time · {value.screenMinutes?value.screenMinutes+' min':'no time limit'}</summary>
+      <label>Pause after (minutes)<input type="number" step="any" min=".01" max="1440"
+        value={value.screenMinutes??''} onChange={e=>change({...value,screenMinutes:e.target.value===''?null:e.target.valueAsNumber})}/></label>
+      <p className="sub">Pauses between complete designs. Final dispatch checks may take longer.</p></details>}
     <div className="row-line"><h2>Investment costs</h2>
       <button className="text-action" onClick={()=>change({...value,budget:value.budget||1500000,costs:example})}>Load example</button></div>
     {costs.illustrative&&<div className="row-line"><span className="case-tag">Illustrative inputs</span>
@@ -23,25 +31,39 @@ export function SearchSetup({value,change,automatic=true}:{automatic?:boolean;va
       <input type="number" step={k==='life'?1:'any'} min={k==='life'?1:0} max={i>=5?100:1e12} placeholder="Required"
         value={costs[k]??(k==='variable'?0:'')} onChange={e=>change({...value,costs:{...costs,[k]:e.target.value===''?(k==='variable'?0:null):e.target.valueAsNumber}})}/>
     </label>)}</div>
+    {(costs.realisation!==100||costs.availability!==100)&&<p className="notice">For comparison with PV + BESS, set realisation and availability to 100%. Solar studies use the full modelled margin.</p>}
     <p className="sub">{automatic?'Test each step and the grid limit. Rank affordable sizes by net contribution after wear, fixed costs and capital recovery.':'Fixed annual costs and capital recovery are prorated to modelled days.'}</p>
   </div>;
 }
 
 const size=(r:Pick<RankedCell,'mw'|'mwh'>)=>fmt(r.mw)+' MW / '+fmt(r.mwh)+' MWh';
 
-function CandidateDispatch({url}:{url:string}){
+function CandidateDispatch({url,lazy}:{url:string;lazy?:boolean}){
   const [detail,loaded]=useState<OptimizationResult>();
   const [error,warn]=useState('');
   const [period,select]=useState('');
   const [grain,group]=useState<PeriodGrain>('day');
   useEffect(()=>{
     const controller=new AbortController();
-    request<OptimizationResult>(url,{signal:controller.signal}).then(d=>{if(!controller.signal.aborted)loaded(d);})
+    async function load(){
+      const signal=controller.signal;
+      if(lazy){
+        const {runId}=await request<{runId?:string}>(url,{method:'POST',signal});
+        while(runId&&!signal.aborted){
+          const state=await request<{status:string;error?:string}>('/api/runs/'+runId,{signal});
+          if(state.status==='failed')throw new Error(state.error);
+          if(state.status==='completed')break;
+          await new Promise(resolve=>setTimeout(resolve,700));
+        }
+      }
+      return request<OptimizationResult>(url,{signal});
+    }
+    load().then(d=>{if(!controller.signal.aborted)loaded(d);})
       .catch(e=>{if(!controller.signal.aborted)warn(e.message);});
     return ()=>controller.abort();
-  },[url]);
+  },[url,lazy]);
   return detail?<StudyResults pair={[]} dispatch result={detail} month="" selectedPeriod={period} setSelectedPeriod={select}
-    detailGrain={grain} setDetailGrain={group}/>:<p role="status">{error||'Loading dispatch…'}</p>;
+    detailGrain={grain} setDetailGrain={group}/>:<p role="status">{error||(lazy?'Replaying full dispatch…':'Loading dispatch…')}</p>;
 }
 
 export function BudgetFrontier({data,budget,select,solar=false}:{data:{frontier:number[];cells:{mw:number;mwh:number;capex:number;net?:number|null;id:number}[]};budget:number;select:(id:number)=>void;solar?:boolean}){
@@ -81,7 +103,7 @@ export function SearchGrid({search,data,costs,change,url,power}:GridProps){
   const cells=data?.cells??[];
   const winner=data&&cells[data.top[0]];
   const picked=cells[selected??winner?.id??0];
-  const powers=[...new Set(cells.map(c=>c.mw))];
+  const powers=[...new Set(cells.slice(0,search.seedCount).map(c=>c.mw))];
   const max=Math.max(1,...cells.filter(c=>c.eligible).map(c=>Math.abs(c.net??0)));
   const comparison=pinned.length?pinned:data?.top??[];
   const summary=winner?winner.net!>0?'Highest tested net':'No positive net contribution':'No affordable tested sizes';
@@ -103,11 +125,13 @@ export function SearchGrid({search,data,costs,change,url,power}:GridProps){
       {!!data?.untested&&<p className="notice">{data.untested} newly affordable {data.untested===1?'size needs':'sizes need'} dispatch. Use Edit inputs to calculate them.</p>}
     </section>
     {!data||!picked?<p role="status">Updating ranking…</p>:<>
+      <SizeCurve cells={cells} select={show} seedCount={search.seedCount} verified={search.verified}/>
       <section id="size-matrix" className="size-panel space-y-3">
         <div className="row-line"><div><h2>{summary}</h2>
           {winner&&<p className="grid-winner">{size(winner)} · {money(winner.net)}{winner.net!<=0?' vs €0 for no build':''}</p>}</div>
           <span className="case-tag">{search.tested} tested · {cells.filter(c=>!c.eligible).length} over budget</span>
         </div>
+        {search.adaptive&&<p className="sub">Starting grid · Additional sizes are listed above.</p>}
         <div className="overflow-auto"><table className="choice-grid power-grid" aria-label="Full study net contribution by power and duration">
           <thead><tr><th>MW / h</th>{durations.map(h=><th key={h}>{fmt(h)} h</th>)}</tr></thead>
           <tbody>{powers.map((mw,i)=><tr key={mw}><th>{fmt(mw)} MW</th>
@@ -129,8 +153,8 @@ export function SearchGrid({search,data,costs,change,url,power}:GridProps){
             <button className="outline-action" aria-pressed={pinned.includes(picked.id)} disabled={pinned.length>=5&&!pinned.includes(picked.id)}
               onClick={()=>pin(old=>old.includes(picked.id)?old.filter(i=>i!==picked.id):[...old,picked.id])}>
               {pinned.includes(picked.id)?'Unpin':'Pin to compare'}</button>
-            {search.allDispatch||picked.mw===power?<Popover key={picked.id} title={size(picked)+' · Dispatch'} trigger="Inspect dispatch" primary>
-              <CandidateDispatch url={url+'/candidate/'+picked.id}/></Popover>:<span className="sub">Rerun this older study for dispatch.</span>}
+            {search.allDispatch||(!search.adaptive&&picked.mw===power)?<Popover key={picked.id} title={size(picked)+' · Dispatch'} trigger="Inspect dispatch" primary>
+              <CandidateDispatch lazy={search.adaptive&&!search.verified?.includes(picked.id)} url={url+'/candidate/'+picked.id}/></Popover>:<span className="sub">Rerun this older study for dispatch.</span>}
           </div>}
         </div>
         <p className="sub">Inspect any tested cell here. The other tabs retain the original {fmt(power)} MW comparison.</p>

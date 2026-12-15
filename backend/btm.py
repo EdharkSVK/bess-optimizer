@@ -42,9 +42,12 @@ class SolarSearch(Inputs):
     durations: list[float] = Field(min_length=1, max_length=24)
     budget: float | None = Field(default=None, ge=0, le=1e12)
     refine: bool = False
+    adaptive: bool = False
 
     @model_validator(mode="after")
     def check_grid(self):
+        if self.refine and self.adaptive:
+            raise ValueError("Choose one search method.")
         if self.step > self.limit or self.count > 24:
             raise ValueError("Choose a step within the maximum for up to 24 power levels.")
         if len(set(self.durations)) != len(self.durations) or not all(.01 <= h <= 168 for h in self.durations):
@@ -70,7 +73,20 @@ class Costs(Inputs):
     discountRate: float = Field(ge=0, le=1)
 
 
+class PVPlan(Inputs):
+    goal: Literal["solar", "staged", "joint"]
+    limit: float = Field(gt=0, le=1e6)
+    step: float = Field(gt=0, le=1e6)
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.step > self.limit or self.limit/self.step > 24 + 1e-10:
+            raise ValueError("Choose up to 24 PV levels within the site limit.")
+        return self
+
+
 class BtmRequest(Inputs):
+    pvPlan: PVPlan | None = None
     pvProfileId: str | None = None
     loadProfileId: str | None = None
     rescaleLoad: bool = False
@@ -89,6 +105,8 @@ class BtmRequest(Inputs):
 
     @model_validator(mode="after")
     def mode_inputs(self):
+        if self.pvPlan and (not self.search or not self.costs or self.costs.existingPV):
+            raise ValueError("PV sizing needs new PV costs and a search. Lock existing PV for battery sizing.")
         if self.mode == "manual" and len(self.sizes) != 1:
             raise ValueError("Manual mode requires exactly one size.")
         if self.search and self.mode != "manual":
@@ -303,3 +321,51 @@ def run_btm(request, catalog, years, sites, progress):
             "years": list(years), "sites": list(sites), "costsIncluded": request.costs is not None,
             "setup": request.model_dump(exclude={"sizes", "years", "sites", "battery"}),
             "battery": request.battery.model_dump(exclude={"maxPowerMW", "capacityMWh"})}
+
+
+def continuous_size(request, year, load, factor, max_power):
+    """Single site-year only. Append MW and usable MWh to the hourly dispatch LP."""
+    b, c, search = request.battery, request.costs, request.search
+    if search.budget is not None and search.budget < c.connection:
+        return 0., 0., 0.
+    n = len(load)
+    pv = factor * request.sizes[0].pvMWp
+    surplus, deficit = np.maximum(0, pv-load), np.maximum(0, load-pv)
+    exports = surplus if request.exportLimitMW is None else np.minimum(request.exportLimitMW, surplus)
+    eta = sqrt(b.roundtripEfficiency)
+    factor = annuity(c.discountRate, c.batteryLifeYears)
+    eq, ub, days = dispatch_matrices(year, n, eta, b.maxCyclesPerDay is not None)
+    # Same column order as dispatch. Replace each fixed design bound with a variable.
+    extra = np.zeros((ub.shape[0], 2))
+    if days is not None:
+        extra[n:, 1] = -b.maxCyclesPerDay
+    col = 4*n + 1
+    rows = np.arange(3*n + 1)
+    physical = np.r_[np.arange(2*n), np.arange(3*n, col)]
+    design = np.r_[np.full(2*n, col), np.full(n+1, col+1)]
+    links = coo_matrix((np.r_[np.ones(len(rows)), -np.ones(len(rows))],
+                        (np.r_[rows, rows], np.r_[physical, design])), shape=(len(rows), col+2))
+    limits = [[min(search.durations), -1], [-max(search.durations), 1]]
+    rhs = [0., 0.]
+    if search.budget is not None:
+        limits.append([c.batteryCapexPerMW, c.batteryCapexPerMWh])
+        rhs.append(search.budget - c.connection)
+    a = vstack([hstack([ub, coo_matrix(extra)]), links,
+                hstack([coo_matrix((len(rhs), col)), coo_matrix(limits)])], format="csr")
+    obj = np.repeat([0, b.wearCostPerMWh/eta - request.importTariff, -request.exportTariff, 0],
+                    [n, n, n, n+1])
+    soc = np.full(n+1, np.inf)
+    soc[[0, -1]] = 0
+    bounds = np.r_[surplus, deficit, exports, soc, max_power, max_power * max(search.durations)]
+    result = linprog(np.r_[obj, factor*c.batteryCapexPerMW,
+                           factor*c.batteryCapexPerMWh+c.batteryOpexPerMWhYear],
+                     A_eq=hstack([eq, coo_matrix((n, 2))]), b_eq=np.zeros(n), A_ub=a,
+                     b_ub=np.r_[surplus, np.zeros(ub.shape[0]-n+len(rows)), rhs],
+                     bounds=np.column_stack([np.zeros(col+2), bounds]),
+                     options={"time_limit": 60}, method="highs")
+    if not result.success:
+        raise CalculationError(f"Continuous BtM sizing failed. {result.message}")
+    # Subtract the equal-PV export baseline, then charge fixed build costs once.
+    net = -result.fun - exports.sum()*request.exportTariff - c.connection*factor - c.fixed
+    p, e = map(float, result.x[-2:])
+    return p, e, max(0., float(net))

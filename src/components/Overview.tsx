@@ -27,11 +27,13 @@ export default function Overview({good,size,data,costs,search,partial,changed,fi
   const mwh=best?.mwh??chosen.capacityMWh;
   const active=size.battery;
   const differs=active.maxPowerMW!==mw||active.capacityMWh!==mwh;
+  const matched=size.daily.every(d=>d.matchedDayAhead!=null)?size.daily.reduce((sum,d)=>sum+d.matchedDayAhead!,0):null;
+  const noBuild=!!search&&winner?.net!=null&&winner.net<=0;
   const hasUplift=size.daily.every(d=>d.comparison?.upliftEUR!=null);
   const uplift=size.daily.reduce((sum,d)=>sum+(d.comparison?.upliftEUR??0),0);
   const illustrative=(search&&!rating?.current?search.costs:costs).illustrative;
   const title=partial?'Partial comparison':search&&rating&&!best?'No tested size within budget':
-    !winner?'Selected battery':winner.net!<=0?'No positive net contribution':
+    !winner?'Selected battery':winner.net!<=0?'No positive net contribution':search?.adaptive?'Best tested size':
     (search?rating?.annualYears:years)&&!illustrative&&!rating?.untested?'Recommended size':'Best tested size';
   const gaps=data?.reserveCoverage;
   const short=services.filter(k=>gaps&&(gaps.coverage[k]??0)<.99*gaps.blocks);
@@ -52,12 +54,12 @@ export default function Overview({good,size,data,costs,search,partial,changed,fi
     <section className="recommendation">
       <div>
         <span>{title}</span>
-        <strong>{search&&rating&&!best?'Review budget':dimension(mw,mwh)}</strong>
-        <small>{search?'Full search · '+search.tested+' tested · '+money(search.budget)+' budget':fmt(mwh/mw)+' h · '+size.daily.length+(size.daily.length===1?' day':' days')}
+        <strong>{noBuild?'No investment':search&&rating&&!best?'Review budget':dimension(mw,mwh)}</strong>
+        <small>{search?(search.adaptive?'Adaptive search · ':'Full search · ')+search.tested+' tested · '+money(search.budget)+' budget':fmt(mwh/mw)+' h · '+size.daily.length+(size.daily.length===1?' day':' days')}
           {illustrative?' · Illustrative':''}</small>
       </div>
-      {winner&&<><div><span>Installed CAPEX</span><strong>{money(winner.capex)}</strong></div>
-        <div><span>Period net</span><strong>{money(winner.net)}</strong></div></>}
+      {winner&&<><div><span>Installed CAPEX</span><strong>{money(noBuild?0:winner.capex)}</strong></div>
+        <div><span>Period net</span><strong>{money(noBuild?0:winner.net)}</strong></div></>}
       {search?<button className="outline-action" onClick={grid}>View sizing grid</button>:
         candidate&&candidate!==size?<button className="outline-action" onClick={()=>pick(good.indexOf(candidate))}>Show best size</button>:
         <button className="outline-action" onClick={invest}>Investment costs</button>}
@@ -68,6 +70,7 @@ export default function Overview({good,size,data,costs,search,partial,changed,fi
       {differs&&'Use the sizing grid to inspect other powers.'}</p>}
     <div className="row-line"><h2>{dimension(active.maxPowerMW,active.capacityMWh)} · {fmt(active.capacityMWh/active.maxPowerMW)} h</h2>
       <span className="sub">{period} performance · {size.daily.length} modelled {size.daily.length===1?'day':'days'} · Perfect foresight</span></div>
+    {matched!=null&&<p className="sub">Period DA alone after wear {euro(matched)} · Intraday gain {euro(size.wearAdjustedMargin-matched)} · Same days and daily empty boundaries.</p>}
     <div className="metrics overview-metrics">{metrics.map(([label,value,hint])=><div key={label}>
       <span>{label}</span><strong>{value}</strong>{value==='—'&&<small>{hint}</small>}</div>)}</div>
     <section className="size-panel">

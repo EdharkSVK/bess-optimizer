@@ -501,3 +501,42 @@ button.day-row:hover,.library-item:hover {background:#eff7ff}
 .solar-space .shortlist th:first-child {min-width:125px}
 .solar-space .setup-layout .case-fields {align-items:end}
 @media(min-width:761px){.live-costs {grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}}
+/* Keep stale tooltip coordinates inside the chart during viewport changes. */
+.flex-study .size-panel .recharts-responsive-container {overflow:clip}
+
+/* Solar study charts and the shared design selector */
+.solar-key,.solar-scrub{display:flex;align-items:center;gap:.55rem 1rem;flex-wrap:wrap;font-size:.81rem;color:#264969}
+.solar-key{padding:.35rem 2rem .4rem 0}
+.solar-key button{display:inline-flex;align-items:center;gap:.35rem;font-weight:650;font-variant-numeric:tabular-nums}
+.solar-key button[aria-pressed=false]{text-decoration:line-through}
+.solar-key i{width:.68rem;height:.68rem;border-radius:3px}
+.solar-scrub{background:#edf4fa;padding:.6rem .8rem;border-radius:.5rem}
+.solar-scrub input[type=range]{accent-color:#006c67;flex:1;min-width:72px;width:0;padding:0}
+.solar-space .scope-row label{max-width:100%;min-width:0}
+.solar-space .scope-row select{max-width:min(100%,26rem)}
+.solar-space .size-panel,.solar-space .expandable{min-width:0}
+.solar-space .mode-buttons{flex-wrap:wrap}
+.solar-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.7rem}
+.solar-choices button{padding:1rem;text-align:left;background:#f6f9fc;border:1px solid #c5d6e5;border-radius:.65rem;display:grid;gap:.35rem;font-size:.85rem;color:#254868}
+.solar-choices button:hover,.solar-choices button[aria-pressed=true]{background:#e5f7f4;box-shadow:inset 0 0 0 2px #087568}
+.solar-choices strong{font-size:1.13rem;color:#002c5f}
+.solar-choices small{font-size:.77rem}
+.solar-space .case-table tr[data-selected=true]{background:#dff4ef}
+.solar-space .recommendation strong{overflow-wrap:anywhere}
+@media(max-width:600px){
+  .solar-space .scope-row select{max-width:100%;width:100%}
+  .solar-space .scope-row label{flex:1 1 7rem}
+  .solar-space .scope-row label:first-child{flex-basis:100%}
+  .solar-space .row-line{flex-wrap:wrap}
+  .solar-space .recommendation{grid-template-columns:minmax(0,1fr)}
+}
+.solar-bridge>div{display:grid;grid-template-columns:minmax(8rem,20%) 1fr minmax(7rem,15%);gap:.7rem;align-items:center;font-size:.86rem;padding:.4rem 0}
+.solar-bridge>div:last-child{border-top:1px solid #dce6ef;font-weight:650}
+.solar-bridge strong{text-align:right;font-variant-numeric:tabular-nums}
+.solar-bridge>div>div{height:1.15rem;position:relative;background:#f2f6fa}
+.solar-bridge i,.solar-bridge b{position:absolute;height:100%;border-radius:3px}
+.solar-bridge i{width:1px;background:#627b96}
+@media(max-width:600px){
+  .solar-bridge>div{grid-template-columns:1fr auto;gap:.2rem}
+  .solar-bridge>div>div{grid-column:1/-1;grid-row:2;height:.65rem}
+}

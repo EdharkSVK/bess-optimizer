@@ -1,12 +1,9 @@
 import {projectCapital} from '../lib/solar';
-import {useId,type ReactNode} from 'react';
-import {CartesianGrid,Legend,Line,LineChart,ReferenceLine,ResponsiveContainer,Tooltip,XAxis,YAxis} from 'recharts';
-import Papa from 'papaparse';
-import {chartColors,chartTick,compact,tip} from '../lib/format';
+import type {ReactNode} from 'react';
+export {DispatchPlots} from './SolarDispatch';
 import {money} from '../lib/screen';
 import {number} from '../lib/solarUi';
-import type {PlotRow,ProjectCosts,Series} from '../lib/solar';
-import {download} from '../lib/exports';
+import type {ProjectCosts} from '../lib/solar';
 
 export function ResultsBar({tabs,active,open,children}:{tabs:string[];active:string;open:(name:string)=>void;children:ReactNode}){
   return <div className="study-bar">
@@ -18,34 +15,6 @@ export function ResultsBar({tabs,active,open,children}:{tabs:string[];active:str
 
 export function Metrics({items}:{items:[string,string][]}){
   return <div className="metrics solar-metrics">{items.map(([name,value])=><div key={name}><span>{name}</span><strong>{value}</strong></div>)}</div>;
-}
-
-export function Plot({data,series,unit,sync}:{data:PlotRow[];series:Series[];unit:string;sync?:string}){
-  return <div role="img" aria-label={series.map(s=>s.label).join(', ')+' · '+unit}>
-    <ResponsiveContainer width="100%" height={238} minWidth={0}>
-      <LineChart data={data} syncId={sync} margin={{top:12,right:18,bottom:3,left:0}}>
-        <CartesianGrid vertical={false} stroke="#e1e9f1"/>
-        <XAxis dataKey="datetime" tick={chartTick} minTickGap={30} tickFormatter={v=>v.length>10?v.slice(11,16):v.slice(5)}/>
-        <YAxis tick={chartTick} tickFormatter={compact} width={57}/>
-        <Tooltip contentStyle={tip} labelFormatter={v=>String(v).replace('T',' ').slice(0,16)} formatter={v=>number(Number(v),4)+' '+unit}/>
-        <ReferenceLine y={0} stroke={chartColors.zero}/>
-        <Legend/>
-        {series.map(item=><Line key={item.key} dataKey={item.key} name={item.label} stroke={item.color} strokeWidth={2}
-          type="stepAfter" isAnimationActive={false} dot={data.length===1}/>)}
-      </LineChart>
-    </ResponsiveContainer>
-  </div>;
-}
-
-export function DispatchPlots({rows,flows,prices,filename,clock}:{rows:PlotRow[];flows:Series[];prices?:Series[];filename:string;clock:string}){
-  const sync=useId();
-  return <section className="size-panel space-y-3">
-    <div className="row-line"><h2>Dispatch · {clock}</h2><button className="outline-action"
-      onClick={()=>download(filename,Papa.unparse(rows))}>Export dispatch CSV</button></div>
-    {prices&&<><h3>Market prices · €/MWh</h3><Plot data={rows} series={prices} unit="€/MWh" sync={sync}/></>}
-    <h3>Energy flows · MW</h3><Plot data={rows} series={flows} unit="MW" sync={sync}/>
-    <h3>State of charge · MWh</h3><Plot data={rows} series={[{key:'socMWh',label:'Stored energy at interval end',color:'#674bad'}]} unit="MWh" sync={sync}/>
-  </section>;
 }
 
 export function Financing({costs,pv,mw,mwh,capital,opex,net,annual,label}:{

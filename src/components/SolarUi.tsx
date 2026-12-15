@@ -27,12 +27,13 @@ export function NumberField({ label, value, onChange, min = 0, max, required = t
   </label>;
 }
 
-export function BatteryFields({ value, setValue, dimensions }: {
+export function BatteryFields({ value, setValue, dimensions,small=false }: {
+  small?:boolean;
   value: BessParameters; setValue: (value: BessParameters) => void; dimensions: boolean;
 }) {
   const fields = [
-    ...(dimensions ? [['maxPowerMW', 'Battery power (MW)', .000001, undefined, 1],
-      ['capacityMWh', 'Usable energy (MWh)', .000001, undefined, 1]] as const : []),
+    ...(dimensions ? [['maxPowerMW', small?'Battery power (kW)':'Battery power (MW)', .000001, undefined, small?1000:1],
+      ['capacityMWh', small?'Usable energy (kWh)':'Usable energy (MWh)', .000001, undefined, small?1000:1]] as const : []),
     ['roundtripEfficiency', 'Round-trip efficiency (%)', .01, 100, 100],
     ['wearCostPerMWh', 'Wear (EUR / internal discharged MWh)', 0, undefined, 1],
     ['maxCyclesPerDay', 'Optional daily cycle limit', 0, undefined, 1],

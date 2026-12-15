@@ -1,0 +1,24 @@
+# V1.8 sizing validation
+
+**What is optimised** | The objective is historical period net. A design specifies grid MW and usable internal MWh. The duration is MWh divided by MW. Changing a duration changes both the operating feasible set and the cost of installed energy. Revenue is never scaled from another design. The grid step sets initial candidates only. Refined values can be fractional and require an equipment quote.
+
+## Dispatch and comparisons
+
+For each supplied energy market in DA, IDA, IDC order, value the change in net grid export in each quarter hour at that stage's price. Deduct the change in physical wear. Across stages these wear changes sum to the final physical wear. An hourly DA product fixes net commitment across the four quarters. Earlier decisions use their own price vectors and survive as financial commitments. Later trades can close them. When DA and an intraday stage are both present the matched DA margin comes directly from that first stage, on the same eligible days.
+
+The tie regression uses two equally profitable purchases. Each DA schedule earns €53 after wear. The possible IDA gains are €50 and €0 even though final physical flows agree. Choosing the first schedule using later prices would leak information. The model preserves the reference solver's choice. A changed solver version can select another equal optimum. The zero-PV tests compare individual trades, closures, physical flows and stored energy at 1 MW and 5 MW. Other tests change only later prices and mirror DA into IDA under matched boundaries.
+
+DA-only and reserve dispatch retain their independent charge policy. Reset days can run in separate worker processes. Rolling runs remain chronological. The 48-hour horizon commits day one and resets at gaps. Reserve inputs remain frozen during search. Supplementary strategies run on full replay. BtM uses entire hourly years, Prague daily throughput limits and paired site-year differences. For weather sensitivity the unit of comparison is a full matched weather scenario. The median of paired differences can differ from the difference of two medians.
+
+## Interpreting a result
+
+- A positive investment must beat no build or equal PV. Standalone includes realisation and availability factors. Solar assumes full capture and availability. Capital recovery and annual fixed OPEX follow the existing period convention. An existing PV project excludes sunk PV CAPEX. Additional battery connection and fixed costs apply once per positive build.
+- The adaptive search tries neighbours in MW and hours, budget edges and adjacent integer reserve thresholds. The grid remains a control. Unseen regions may perform better. The value curve can jump at bid thresholds or when the best tested duration changes. Only the displayed points were calculated. Repricing holds dispatch fixed. Run again to search under revised costs.
+- The single-site, single-year BtM LP adds shared power and usable-energy variables to the dispatch matrices. It links both flow limits to MW, inventory and cycle limits to MWh, enforces minimum and maximum duration and bounds variable capital by budget less connection costs. Fixed costs are constant conditional on building. The LP value less those costs is compared with zero. Surplus and deficit cannot coexist in the same hour, so charging and discharging are naturally exclusive. This argument does not extend to price arbitrage with negative prices. The continuous result applies only to the specified linear model and bounds. The lowest tested CAPEX at a target percentage has no continuous guarantee.
+- The time budget applies to standalone screening between whole designs. Replays can extend past it. Completed designs can be reused with changed financial inputs. Changed physical inputs, dates, products, prices, reserve signals, model fingerprint or battery assumptions invalidate reuse. The cache is local to the backend process. Full histories can still take many minutes.
+
+## Checks and timing
+
+Run `python -m pytest -q tests/test_release18.py` with the project test dependencies and GLPK, then `python -m pytest -q`. Run `node --test scripts/result-views.test.mjs`, `npx eslint src` and `npm run build` for the frontend.
+
+A local timing check used 27 eligible Czech days from 1–28 October 2025, DA with all three reserve services and historical calls, 1 MW and 1, 2, 4 and 8 MWh. All four margins agreed within €0.001 across the full-report path and screening. Full reports took 56.0 s, screening with three workers took 21.3 s including worker startup, and repeating screening with 108 cached days took 0.05 s. This compares the same four fixed designs. It excludes data preparation, additional refinements and finalist replay. Hardware, solver versions, number of markets and constraint difficulty affect wall time. It does not measure a multi-year intraday run.

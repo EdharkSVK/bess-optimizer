@@ -35,6 +35,10 @@ export function previewGrid(q:SolarSearch,pv:number,costs?:ProjectCosts|null){
   const scale=q.unit==='MW'?1:pv/100;
   const levels=Array.from({length:n},(_,i)=>(i===n-1?q.limit:q.step*(i+1))*scale);
   const known=q.budget==null||costs&&validProject(costs);
+  if(q.adaptive&&known&&q.budget!=null&&costs){
+    const edge=(q.budget-(costs.connection??0))/(costs.batteryCapexPerMW+Math.min(...q.durations)*costs.batteryCapexPerMWh);
+    if(edge>0&&edge<levels[0])levels[0]=edge;
+  }
   let eligible=0,coarse=0;
   const sample=(i:number,size:number)=>i%2===0||i===size-1;
   levels.forEach((mw,i)=>q.durations.forEach((h,j)=>{
@@ -43,5 +47,5 @@ export function previewGrid(q:SolarSearch,pv:number,costs?:ProjectCosts|null){
       if(sample(i,n)&&sample(j,q.durations.length))coarse++;
     }
   }));
-  return {levels,eligible,total:n*q.durations.length,known,tests:q.refine?Math.min(coarse+8,eligible):eligible};
+  return {levels,eligible,total:n*q.durations.length,known,tests:q.adaptive?eligible+16:q.refine?Math.min(coarse+8,eligible):eligible};
 }

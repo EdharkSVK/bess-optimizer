@@ -118,9 +118,10 @@ function App() {
   const sweep=durationRange(range[0],range[1],range[2]);
   const plan=automatic?previewSearch(search,params.maxPowerMW,durations,joint):undefined;
   const count=plan?.tested??durations.length;
-  const workload=count*(study?.preview.modelledDays??0);
+  const adaptive=automatic&&search.adaptive;
+  const workload=(count+(adaptive?14:0))*(study?.preview.modelledDays??0);
   const validSizes = durations.length <= 24 && durations.every((h,i) => Number.isFinite(h) && h > 0 && (!i || h - durations[i-1] >= 1e-6));
-  const validBattery = workload<=9500 && validSizes && (compare || (Number.isFinite(params.capacityMWh) && params.capacityMWh >= .01)) &&
+  const validBattery = (adaptive?(study?.preview.modelledDays??0)<=4750:workload<=9500) && validSizes && (compare || (Number.isFinite(params.capacityMWh) && params.capacityMWh >= .01)) &&
     Number.isFinite(params.maxPowerMW) && params.maxPowerMW >= .01 &&
     Number.isFinite(params.roundtripEfficiency) && params.roundtripEfficiency >= .0001 && params.roundtripEfficiency <= 1 &&
     Number.isFinite(params.wearCostPerMWh) && params.wearCostPerMWh >= 0 &&
@@ -209,7 +210,7 @@ function App() {
   function restoreSizes(batteries:BessParameters[],config?:SearchConfig){
     auto(!!config);
     if(config){
-      configure({stepMW:config.stepMW,budget:config.budget,costs:config.costs});
+      configure({adaptive:config.adaptive,screenMinutes:config.screenMinutes,stepMW:config.stepMW,budget:config.budget,costs:config.costs});
       setParams({...batteries[0],maxPowerMW:config.limitMW,capacityMWh:config.limitMW*config.durations[0]});
       setCompare(true);
       setSizes(config.durations.join(', '));
@@ -265,7 +266,14 @@ function App() {
     if(market==='daa')setLinked(false);
     invalidate(); setFiles(old => { const next = { ...old }; if (file) next[market] = file; else delete next[market]; return next; });
   }
-  function changeBattery(key: keyof BessParameters, value: number | null) { resetRun(); setParams(old => ({ ...old, [key]: value })); }
+  function stepFor(limit:number){
+    return Math.max(joint?1:.01,limit/3);
+  }
+  function changeBattery(key: keyof BessParameters, value: number | null) {
+    resetRun();
+    if(adaptive&&key==='maxPowerMW'&&value)configure({...search,stepMW:stepFor(value)});
+    setParams(old => ({ ...old, [key]: value }));
+  }
   async function validate(){
     resetRun();setWorking(true);showPreview(undefined);
     try{
@@ -319,6 +327,7 @@ function App() {
           return;
         }
         if(state.status==='completed'){
+          if(state.result?.paused){setError(state.result.paused);setSetup(true);return;}
           if(result&&(state.result?.cancelled||state.result?.scenarios.some(s=>s.error))){
             setError('The replacement was incomplete. Your previous results are still available. '+(state.result.scenarios.find(s=>s.error)?.error??''));return;
           }
@@ -487,6 +496,11 @@ function App() {
                   costs:search.costs});
               }}>Auto size</button>
             </div>
+            {automatic&&<><label>Search method<select className="mt-1 w-full" value={adaptive?'adaptive':'grid'}
+              onChange={e=>{resetRun();configure({...search,adaptive:e.target.value==='adaptive',
+                stepMW:e.target.value==='adaptive'&&!(search.stepMW<=params.maxPowerMW&&params.maxPowerMW/search.stepMW<=24&&search.stepMW>=(joint?1:.01))?stepFor(params.maxPowerMW):search.stepMW});}}>
+              <option value="grid">Full grid</option><option value="adaptive">Find optimal size · adaptive</option></select></label>
+              {adaptive&&<p className="sub">Test the starting grid, then refine MW and MWh around two leaders. Each test covers every eligible day. The shortest and longest durations set the bounds. Use two or more for a range.</p>}</>}
             {compare&&<details className="range-form"><summary>Generate a duration range</summary>
               <div className="grid grid-cols-3 gap-2 my-3">{['From h','To h','Step h'].map((label,i)=><label key={label}>{label}
                 <input className="w-full mt-1" type="number" step="any" min={0} value={Number.isFinite(range[i])?range[i]:''}
@@ -510,6 +524,7 @@ function App() {
               {(!Number.isFinite(params[key])||params[key]<min/(key==='roundtripEfficiency'?100:1)||(max&&params[key]>1))&&<span role="alert" className="block text-xs mt-1">{key==='roundtripEfficiency'?'Enter an efficiency above 0 and up to 100%.':key==='wearCostPerMWh'?'Enter a wear cost of zero or more.':'Enter a positive value.'}</span>}
             </label>)}</div>
             <p className="sub">Duration uses internal usable MWh divided by grid power. Wear is charged once on internal discharge.</p>
+            <p className="sub">{standalone?'Start and finish at '+operation.target+'% · '+(operation.carry?'48-hour rolling horizon, reset at gaps':'daily reset'):'Sequential markets · daily empty start and finish'}</p>
             {validSizes&&study&&<p className="sub">{automatic?'The budget will determine the final size count.':workload.toLocaleString()+' of 9,500 battery-days'}</p>}
             <details className="form-extra" open={params.maxCyclesPerDay!==null||operation.carry||operation.minimum!==0||operation.maximum!==100||operation.target!==50}>
               <summary>Advanced settings · Cycle limit and state of charge</summary>
@@ -519,6 +534,7 @@ function App() {
                   onChange={e => changeBattery('maxCyclesPerDay', e.target.value === '' ? null : e.target.valueAsNumber)} />
               </label><p className="text-xs text-slate-400 mt-2">Leave blank unless a warranty or agreement requires a daily limit. Capacity, power and energy-balance limits always apply.</p>
 
+          {standalone&&<button className="text-action" onClick={()=>{resetRun();operate({minimum:0,maximum:100,target:0,carry:false});}}>Match PV + BESS · daily empty, 0–100%</button>}
           {standalone?<ChargeLimits value={operation} disabled={busy} valid={validOperation} change={v=>{resetRun();operate(v);}}/>:
             <p className="sub mt-3">Sequential intraday studies start and end each day empty.</p>}
           {params.maxCyclesPerDay!==null&&params.maxCyclesPerDay<0&&<p role="alert">Daily cycle limit must be zero or more.</p>}
@@ -533,7 +549,7 @@ function App() {
           </div>
           {automatic||withCosts?<fieldset disabled={busy}><SearchSetup automatic={automatic} value={search} change={next=>{resetRun();configure(next);}}/></fieldset>:
             <p className="sub">Compare operating margins after wear. You can add CAPEX, supplier quotes or financing assumptions in Investment after calculation.</p>}
-          {plan&&(plan.error?<p role="alert">{plan.error}</p>:<p className="case-tip">{count} of {plan.total} sizes within budget. {plan.total===durations.length&&'Only one power level. Use a smaller step or higher limit for a wider search.'}</p>)}
+          {plan&&(plan.error?<p role="alert">{plan.error}</p>:<p className="case-tip">{count} of {plan.total} sizes within budget. {!adaptive&&plan.total===durations.length&&'Only one power level. Use a smaller step or higher limit for a wider search.'}</p>)}
           {!!analysis.costs.offers?.length&&<p className="notice">A new physical calculation clears supplier offers. Save a copy first.</p>}
         </section>}
         {step===3&&<section className="size-panel space-y-4">
@@ -562,16 +578,17 @@ function App() {
               <p>{dateRange||'No prices selected'}</p><p className="sub">{daysLabel} · {study?.preview.excludedDays??0} excluded</p>
               <div className="flex flex-wrap gap-2">{[...(study?.preview.markets??[]),...options.services].map(k=><span className="product-badge" style={{color:marketColors[k]}} key={k}>{labels[k]}</span>)}</div>
               <hr/><strong>{automatic?'Auto size':compare?'Compare durations':'Single battery'}</strong>
-              <p className="sub">{validBattery?count+' sizes · '+workload.toLocaleString()+' battery-days':'Check battery settings'}</p>
+              <p className="sub">{validBattery?count+(adaptive?' starting sizes · up to ':' sizes · ')+workload.toLocaleString()+' battery-days':'Check battery settings'}</p>
               {automatic&&Number.isFinite(search.budget)&&<p>{money(search.budget)} budget</p>}
-              {workload>9500&&<p role="alert">Maximum 9,500 battery-days. Choose fewer sizes or a shorter window.</p>}
+              {adaptive&&workload>9500&&<p className="notice">{(study?.preview.modelledDays??0)>4750?'Use up to 4,750 days for two full replays.':'Runs pause at 9,500 battery-days. Run again to continue with completed scores in this session.'}</p>}
+              {!adaptive&&workload>9500&&<p role="alert">Maximum 9,500 battery-days. Choose fewer sizes or a shorter window.</p>}
               <p className="sub">Historical perfect foresight. Missing reserve blocks are skipped.</p>
             </section>}
         </aside>
       </div>
       <div className="run-bar">
         {runId?<div className="run-progress" role="status">
-          <div className="row-line"><strong>{pending?.scenario?'Size '+pending.scenario+' of '+count+' · '+pending.completed+' / '+pending.total+' battery-days':pending?.currentDate||'Preparing data…'}</strong>
+          <div className="row-line"><strong>{pending?.scenario?(pending.phase?pending.phase+' · '+pending.scenario:'Size '+pending.scenario+' of '+count)+' · '+pending.completed+' / '+pending.total+' battery-days':pending?.currentDate||'Preparing data…'}</strong>
             <span>{pending?.scenario&&started?estimate(started,pending.completed,pending.total):''}</span>
             <button className="text-action" disabled={stopping} onClick={()=>{
               setStopping(true);request('/api/sizing/'+runId+'/cancel',{method:'POST'}).catch(e=>{setError(e.message);setStopping(false);});
@@ -589,7 +606,7 @@ function App() {
               className={ready?'outline-action':'primary-action'} onClick={()=>void validate()}>{ready?'Refresh prices':'Preview prices & coverage'}</button>}
             {step<3&&(step>0||ready)&&<button className="primary-action" disabled={busy} onClick={()=>navigate(step+1)}>{step===2?'Review':steps[step+1]}<ArrowRight size={16}/></button>}
             {(step>0||ready)&&<button className={step===3?'primary-action':'outline-action'} disabled={busy||!!problem} title={problem}
-              onClick={()=>void calculate()}><Play size={15}/>{automatic?'Find best size':compare?'Run comparison':'Run optimization'}</button>}
+              onClick={()=>void calculate()}><Play size={15}/>{adaptive&&error.startsWith('Paused after')?'Continue search':automatic?'Find best size':compare?'Run comparison':'Run optimization'}</button>}
           </div>
         </>}
       </div>

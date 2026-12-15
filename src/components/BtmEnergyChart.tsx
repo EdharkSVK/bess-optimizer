@@ -1,66 +1,22 @@
-import {chartColors,chartTick,tip} from '../lib/format';
 import Papa from 'papaparse';
-import { Area, Bar, CartesianGrid, ComposedChart, Legend, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { download } from '../lib/exports';
-import type { BtmEnergyFlows } from '../lib/solar';
-import { number, secondary } from '../lib/solarUi';
+import {download} from '../lib/exports';
+import type {BtmEnergyFlows} from '../lib/solar';
+import {SolarPlot} from './SolarDispatch';
+import {chartColors as color} from '../lib/format';
 
-const dispatchSeries = [
-  { key: 'pvToLoadMW', name: 'PV to site', color: chartColors.pv },
-  { key: 'batteryToLoadMW', name: 'BESS discharge', color: chartColors.teal },
-  { key: 'exportMW', name: 'PV export', color: chartColors.blue },
-  { key: 'batteryCharge', name: 'PV to battery', color: chartColors.pink },
-] as const;
-
-export default function BtmEnergyChart({ flows, filename, profile, hourlyBars }: {
-  flows: BtmEnergyFlows[];
-  filename: string;
-  profile: string;
-  hourlyBars: boolean;
-}) {
-  const rows = flows.map((flow, hour) => ({
-    ...flow,
-    hour: `${String(hour).padStart(2, '0')}:00`,
-    batteryCharge: 0 - flow.pvChargeMW,
-  }));
-
-  function exportChart() {
-    download(filename, Papa.unparse(rows.map(row => ({
-      profile,
-      hour_utc: row.hour,
-      site_consumption_mw: row.loadMW,
-      pv_to_site_mw: row.pvToLoadMW,
-      bess_discharge_mw: row.batteryToLoadMW,
-      pv_export_mw: row.exportMW,
-      bess_charge_mw: row.batteryCharge,
-    }))));
-  }
-
+export default function BtmEnergyChart({flows,filename,profile}:{
+  flows:BtmEnergyFlows[];filename:string;profile:string;hourlyBars:boolean
+}){
+  const data=flows.map((r,h)=>({...r,datetime:String(h).padStart(2,'0')+':00',
+    importMW:Math.max(0,r.loadMW-r.pvToLoadMW-r.batteryToLoadMW)}));
   return <div className="space-y-3">
-    <div className="flex justify-end">
-      <button type="button" className={secondary} onClick={exportChart}>Export energy chart CSV</button>
-    </div>
-    <div className="h-[360px] w-full" role="img"
-      aria-label="Hourly site consumption, stacked production and export, and PV-to-battery charging in megawatts">
-      <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-        <ComposedChart data={rows} stackOffset="sign" barCategoryGap="12%" margin={{ top: 8, right: 16, bottom: 8, left: 12 }}>
-          <CartesianGrid vertical={false} stroke={chartColors.grid} strokeDasharray="3 5" />
-          <XAxis dataKey="hour" minTickGap={18} tick={chartTick}
-            label={{ value: 'UTC', position: 'insideBottomRight', offset: -5, fill: chartColors.axis, fontSize: 11 }} />
-          <YAxis tick={chartTick} tickFormatter={value => number(Number(value), 3)}
-            label={{ value: 'MW', angle: -90, position: 'insideLeft', fill: chartColors.axis, fontSize: 11 }} />
-          <ReferenceLine y={0} stroke={chartColors.zero} zIndex={450} />
-          <Tooltip contentStyle={tip} labelFormatter={hour => `${hour} UTC`}
-            formatter={value => typeof value === 'number' ? `${number(value, 4)} MW` : String(value)} />
-          <Legend wrapperStyle={{ fontSize: 12, paddingTop: 10 }} />
-          {dispatchSeries.map(({ key, name, color }) => hourlyBars
-            ? <Bar key={key} dataKey={key} stackId="production" name={name} fill={color} fillOpacity={0.82} isAnimationActive={false} />
-            : <Area key={key} type="linear" dataKey={key} stackId={key === 'batteryCharge' ? undefined : 'production'}
-                baseValue={0} name={name}
-                stroke={color} strokeWidth={1.5} fill={color} fillOpacity={0.26} isAnimationActive={false} />)}
-          <Line dataKey="loadMW" name="Site consumption" stroke={chartColors.navy} strokeWidth={2.5} dot={false} isAnimationActive={false} />
-        </ComposedChart>
-      </ResponsiveContainer>
-    </div>
+    <div className="row-line"><h3>Average demand served · UTC</h3>
+      <button className="outline-action" onClick={()=>download(filename,Papa.unparse(data.map(r=>({profile,...r}))))}>Export average CSV</button></div>
+    <p className="sub">{profile} · Hourly averages can hide short events.</p>
+    <SolarPlot data={data} unit="MW" series={[
+      {key:'pvToLoadMW',label:'Direct solar',color:color.pv},
+      {key:'batteryToLoadMW',label:'Battery',color:color.teal},
+      {key:'importMW',label:'Imports',color:color.blue},
+      {key:'loadMW',label:'Demand',kind:'step',color:color.navy}]}/>
   </div>;
 }

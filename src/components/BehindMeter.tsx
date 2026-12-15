@@ -1,9 +1,11 @@
-import {projectCapital,btmFlows as flowSeries} from '../lib/solar';
-import {useMemo,useState} from 'react';
-import {btmMetrics,type BtmDetail,type BtmEnergyFlows,type BtmMetric,type BtmResult,type SolarSnapshot} from '../lib/solar';
-import {action,field,money,number,secondary,useSolarJob} from '../lib/solarUi';
-import {ErrorMessage,JobProgress} from './SolarUi';
+import {useSolarDetail} from '../lib/useSolarDetail';
+import {projectCapital} from '../lib/solar';
+import {useEffect,useMemo,useState} from 'react';
+import {btmMetrics,type BtmDetail,type BtmEnergyFlows,type SolarView,type BtmMetric,type BtmResult,type SolarSnapshot} from '../lib/solar';
+import {action,field,money,number,secondary} from '../lib/solarUi';
+import {ErrorMessage} from './SolarUi';
 import {ResultsBar,Metrics,Financing,DispatchPlots} from './SolarResults';
+import {SolarCash,type CashStep} from './SolarCash';
 import BtmEnergyChart from './BtmEnergyChart';
 import BtmEarningsChart from './BtmEarningsChart';
 import Papa from 'papaparse';
@@ -44,28 +46,37 @@ function averageByHour(rows: BtmDetail['rows']): BtmEnergyFlows[] {
   });
 }
 
-export default function BehindMeter({result,snapshot}:{result:BtmResult;snapshot:SolarSnapshot}){
-  const id=snapshot.run.runId;
+export default function BehindMeter({result,snapshot,setSelection}:{result:BtmResult;snapshot:SolarSnapshot;setSelection:(v:SolarView)=>void}){
   const mode=snapshot.settings.mode;
-  const [tab,open]=useState('Overview');
+  const saved=snapshot.view;
+  const [tab,open]=useState(tabs.find(t=>t===saved?.tab)??'Overview');
   const bestProjectIndex = result.ranking.find(index => result.candidates[index].size !== null);
   // The manual study lists benchmarks first and the user's configuration last.
   const initialCandidate = mode === 'manual' ? result.candidates.length - 1 : bestProjectIndex ?? result.ranking[0];
-  const [candidate, setCandidate] = useState(initialCandidate);
-  const [year, setYear] = useState(result.years.at(-1)!);
-  const [site, setSite] = useState(result.sites[0]);
+  const [candidate, setCandidate] = useState(saved?.candidate!=null&&result.candidates[saved.candidate]?saved.candidate:initialCandidate);
+  const [year, setYear] = useState(result.years.find(y=>y===saved?.year)??result.years.at(-1)!);
+  const [site, setSite] = useState(result.sites.find(s=>s===saved?.site)??result.sites[0]);
   const [metric, setMetric] = useState<BtmMetric>('netSavings');
-  const [view, setView] = useState<(typeof energyViews)[number][0]>('average');
-  const [date, setDate] = useState('');
+  const [view, setView] = useState<(typeof energyViews)[number][0]>('day');
+  const [date, setDate] = useState(saved?.day??'');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const detail = useSolarJob<BtmDetail>();
-  const [requestedScenario, setRequestedScenario] = useState('');
-  const scenarioKey = `${candidate}/${year}/${site}`;
-  const dispatch = requestedScenario === scenarioKey ? detail.result?.rows : undefined;
+  const detail=useSolarDetail<BtmDetail>(snapshot,(tab==='Consumption'||tab==='Dispatch'&&view!=='average')&&{candidate,year,site});
+  const dispatch=detail.result?.rows;
   const firstDate = `${year}-01-01`;
   const lastDate = `${year}-12-31`;
-  const day = date >= firstDate && date <= lastDate ? date : `${year}-06-21`;
+  const days=useMemo(()=>{
+    const list=[];
+    for(let i=0;dispatch&&i<dispatch.length;i+=24){
+      const block=dispatch.slice(i,i+24);
+      list.push({date:block[0].datetime.slice(0,10),peak:Math.max(...block.map(r=>+r.importMW)),
+        discharge:block.reduce((sum,r)=>sum+r.batteryToLoadMW,0),solar:block.reduce((sum,r)=>sum+Number(r.curtailMW),0)});
+    }
+    return list.sort((a,b)=>a.discharge-b.discharge);
+  },[dispatch]);
+  const median=days[Math.floor(days.length/2)]?.date;
+  const day = date >= firstDate && date <= lastDate ? date : median??year+'-06-21';
+  useEffect(()=>setSelection({tab,year,site,candidate,day:date||median}),[setSelection,tab,year,site,candidate,date,median]);
   const periodStart = view === 'day' ? day : from >= firstDate && from <= lastDate ? from : firstDate;
   const periodEnd = view === 'day' ? day : to >= firstDate && to <= lastDate ? to : lastDate;
   const validPeriod = periodStart <= periodEnd;
@@ -95,11 +106,6 @@ export default function BehindMeter({result,snapshot}:{result:BtmResult;snapshot
   const selectedScenario = result.candidates[candidate].scenarios.find(row => row.year === year && row.site === site)!;
   const format = (key: BtmMetric, value: number) => ['baselineBill', 'importCost', 'exportReceipts', 'wear', 'batteryBenefit',
     'annualizedCapex', 'fixedOpex', 'netSavings'].includes(key) ? money(value) : number(value);
-
-  function inspect() {
-    setRequestedScenario(scenarioKey);
-    void detail.start(`/api/btm/runs/${id}/detail`, { candidate, year, site });
-  }
 
   function changePeriod(month: string) {
     const [start, end] = month === 'full' ? [firstDate, lastDate] : monthBounds(year, month);
@@ -158,6 +164,9 @@ export default function BehindMeter({result,snapshot}:{result:BtmResult;snapshot
       </section>
       <Metrics items={[[ 'Grid-only bill',money(row.baselineBill)],['Bill reduction',money(row.baselineBill-row.importCost+row.exportReceipts)],
         ['Battery benefit',project?.batteryMW?money(row.batteryBenefit):'—'],['Self-sufficiency',selfSufficiency]]}/>
+      <SolarCash title={'Savings vs grid only · '+scope} total={costs?'Annual net savings':'Operating savings'} steps={[
+        ['Avoided imports',row.baselineBill-row.importCost],['Export receipts',row.exportReceipts],['Battery wear',-row.wear],
+        ...(costs?[['OPEX',-row.fixedOpex],['Capital recovery',-row.annualizedCapex]] as CashStep[]:[])]}/>
       {comparison}
       <p className="sub">{snapshot.profiles.pv?.filename??'Czech PV · '+result.setup.technology} · {snapshot.profiles.load?.filename??'German industrial examples'} · {result.scenarioCount} {result.scenarioCount===1?'scenario':'scenarios'}</p>
       <BtmEarningsChart earnings={current.earnings} annualMedian={current.summary.netSavings.median} label={current.label+' · All scenarios'}/>
@@ -167,7 +176,9 @@ export default function BehindMeter({result,snapshot}:{result:BtmResult;snapshot
         ['Peak import',number(row.peakImportMW)+' MW'],['Grid imports',number(row.importedMWh)+' MWh'],['Grid exports',number(row.exportedMWh)+' MWh'],
         ['Peak export',number(row.peakExportMW)+' MW'],['Curtailed PV',number(row.curtailedMWh)+' MWh']]}/>
       <p className="sub">Self-consumption includes PV used on site and sent to storage. Self-sufficiency measures consumption served without imports.</p>
-      <section className="size-panel"><BtmEnergyChart flows={current.averageDay} filename="btm-typical.csv" hourlyBars profile={current.label+' · All-scenario average'}/></section>
+      {detail.busy&&<p role="status">Loading {scope}…</p>}
+      {detail.error&&<p role="alert">{detail.error}</p>}
+      {dispatch&&<section className="size-panel"><BtmEnergyChart flows={averageByHour(dispatch)} filename="btm-typical.csv" hourlyBars profile={current.label+' · '+scope}/></section>}
     </>}
     {tab==='Investment'&&(project?<Financing costs={costs} pv={project.pvMWp} mw={project.batteryMW} mwh={project.batteryMWh}
       label={scope} annual capital={row.annualizedCapex} opex={row.fixedOpex} net={row.netSavings}/>:<p className="notice">Grid only has no investment. Choose a project above.</p>)}
@@ -217,26 +228,31 @@ export default function BehindMeter({result,snapshot}:{result:BtmResult;snapshot
             <label className="text-sm text-slate-300">Through (UTC)<input className={field} type="date" min={periodStart} max={lastDate}
               value={periodEnd} onChange={e => setTo(e.target.value)} /></label>
           </>}
-          {!dispatch && <button type="button" className={secondary} onClick={inspect} disabled={detail.busy || !validPeriod}>Load dispatch</button>}
+          {detail.error && <button type="button" className={secondary} onClick={detail.retry}>Retry</button>}
         </div>
         {view === 'day' && <div className="flex flex-wrap gap-2">
           <button type="button" className={secondary} disabled={day <= firstDate} onClick={() => stepDay(-1)}>Previous day</button>
           <button type="button" className={secondary} disabled={day >= lastDate} onClick={() => stepDay(1)}>Next day</button>
+          {days.length>0&&<>
+            <button type="button" className={secondary} onClick={()=>setDate(median)}>Median discharge</button>
+            <button type="button" className={secondary} onClick={()=>setDate(days.reduce((a,b)=>a.peak>=b.peak?a:b).date)}>Peak import</button>
+            <button type="button" className={secondary} onClick={()=>setDate(days.reduce((a,b)=>a.solar>=b.solar?a:b).date)}>Most curtailed</button>
+          </>}
         </div>}
         {!validPeriod && <ErrorMessage error="The end date must be on or after the start date." />}
         <p className="text-sm text-slate-400">Selected year and site · {format(metric, selectedScenario[metric])} {btmMetrics[metric].toLowerCase()}</p>
-        <JobProgress state={detail.state} busy={detail.busy} unit="scenarios" />
-        <ErrorMessage error={requestedScenario === scenarioKey ? detail.error : ''} />
+        {detail.busy&&<p role="status">Loading hourly dispatch…</p>}
+        <ErrorMessage error={detail.error??''} />
       </>}
-      {flows && flows.length > 0 && <BtmEnergyChart flows={flows} filename={energyFilename}
-        profile={`${result.candidates[candidate].label} · ${energyProfile}`} hourlyBars={view !== 'day'} />}
+      {view==='average' && flows && flows.length > 0 && <BtmEnergyChart flows={flows} filename={energyFilename}
+        profile={`${result.candidates[candidate].label} · ${energyProfile}`} hourlyBars />}
     </section>
       {view!=='average'&&dispatch&&validPeriod&&<DispatchPlots
         rows={view==='day'?dispatch.filter(r=>r.datetime.startsWith(day)):Array.from({length:24},(_,i)=>{
           const rows=dispatch.filter(r=>r.datetime.slice(0,10)>=periodStart&&r.datetime.slice(0,10)<=periodEnd&&Number(r.datetime.slice(11,13))===i);
           const mean=(key:string)=>rows.reduce((v,r)=>v+Number(r[key]),0)/rows.length;
-          return {datetime:'2000-01-01T'+String(i).padStart(2,'0')+':00:00',...Object.fromEntries([...flowSeries.map(f=>f.key),'socMWh'].map(k=>[k,mean(k)]))};
-        })} flows={flowSeries} filename="btm-dispatch.csv" clock={view==='day'?day+' UTC':'Average by hour · UTC'}/>}
+          return {datetime:'2000-01-01T'+String(i).padStart(2,'0')+':00:00',...Object.fromEntries(Object.keys(rows[0]).filter(k=>k!=='datetime').map(k=>[k,mean(k)]))};
+        })} filename="btm-dispatch.csv" clock={view==='day'?day+' UTC':'Average by hour · UTC'}/>}
       {dispatch&&view!=='average'&&<button className="outline-action" onClick={()=>download('btm-annual-dispatch.csv',Papa.unparse(dispatch))}>Export full-year dispatch</button>}
     </>}
     {tab==='Sizing'&&<>

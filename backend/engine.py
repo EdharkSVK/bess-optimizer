@@ -271,7 +271,7 @@ def solve_day(markets, battery, path, notify=None):
     return stages
 
 
-def optimize(study: Study, battery: Battery, progress: Callable[[dict], None] = lambda _: None, *, cache=None):
+def optimize(study: Study, battery: Battery, progress: Callable[[dict], None] = lambda _: None, *, cache=None, score_only=False):
     info = solver_info()
     path = solver_path()
     daily = []
@@ -289,6 +289,18 @@ def optimize(study: Study, battery: Battery, progress: Callable[[dict], None] = 
         for market, stage in stages.items():
             totals[market] += stage["totalRevenue"]
         final = stages[next(reversed(stages))]
+        if score_only:
+            revenue = sum(s["totalRevenue"] for s in stages.values())
+            wear = final["wearCost"]
+            close(sum(s["wearCostChange"] for s in stages.values()), wear, 1e-5 + 1e-7 * wear, "screen wear")
+            close(sum(s["wearAdjustedGain"] for s in stages.values()), revenue-wear,
+                  1e-5 + 1e-7 * abs(revenue-wear), "screen margin")
+            discharged = final["internalDischargedMWh"]
+            daily.append(dict(date=day, totalRevenue=revenue, wearCost=wear, wearAdjustedMargin=revenue-wear,
+                              cycles=discharged/battery.capacityMWh, internalDischargedMWh=discharged,
+                              dayAheadProductMinutes=markets["daa"].product_minutes if "daa" in markets else None))
+            progress(dict(completedDays=day_index+1, currentDate=day, currentMarket=None))
+            continue
         previous_c, previous_d = final["charge"], final["discharge"]
         start = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo(study.timezone))
         schedule = []

@@ -42,6 +42,10 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
         app.state.cache = DailyCache()
         app.state.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bess")
         yield
+        with lock:
+            for row in runs.values():
+                if row.get("paused"):
+                    row["_cancel"].set()
         app.state.pool.shutdown(wait=True, cancel_futures=True)
         app.state.cache.close()
 
@@ -71,7 +75,19 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
         def execute_job():
             def progress(update):
                 with lock:
-                    runs[run_id].update(update, touched=time.monotonic())
+                    row = runs[run_id]
+                    row.update(update, touched=time.monotonic())
+                # Pause only between completed evaluations. Keep the local search
+                # state and release the API lock for polling, resume and cancel.
+                if cancel and "completed" in update:
+                    while True:
+                        with lock:
+                            if not row.get("paused"):
+                                break
+                            if time.monotonic() - row["touched"] > TTL:
+                                cancel.set()
+                        if cancel.wait(.2):
+                            raise CalculationError("Search cancelled while paused.")
 
             progress({"status": "running"})
             try:
@@ -202,6 +218,8 @@ def create_app(dist: Path | None = None, profile_path: Path | None = None):
             record = runs.get(run_id)
             if not record:
                 raise HTTPException(404, detail="Run expired or service restarted. Validate the files and run again.")
+            if record.get("paused") and record["status"] in ("queued", "running"):
+                record["touched"] = time.monotonic()
             return {key: value for key, value in record.items() if key not in ("touched", "_context", "_cancel")}
 
     register_sizing(app, lock, studies, runs, cleanup, enqueue_job)

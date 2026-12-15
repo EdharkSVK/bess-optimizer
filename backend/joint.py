@@ -134,19 +134,45 @@ def replay_without_calls(study, battery, daily, operation, step, progress):
                            callEffectEUR=day["wearAdjustedMargin"]-fees-plan["value"])
 
 
-def optimize_joint(study, battery, frozen, progress, operation, *, compare=True, cache=None):
+def score_day(battery, market, data, block, midnight, operation):
+    totals, _ = reserve.backtest_day(battery, market, data, block, midnight, operation=operation,
+                                     comparison=False)
+    return totals
+
+
+def optimize_joint(study, battery, frozen, progress, operation, *, compare=True, cache=None, score_only=False):
     """A plain DA run uses this same solver and boundaries with all awards disabled."""
     digest = sha256(Path(reserve.__file__).read_bytes()).hexdigest()
     daily = []
     zone = ZoneInfo(study.timezone)
     cfg = frozen["info"]["config"] if frozen else {"services": [], "blockMinutes": 240}
     services = cfg["services"]
+    compare = compare and not score_only
     variants = compare and "fcr" in services and len(services) > 1
     empty = {k: [None]*96 for k in reserve.SERVICES}
     states = {}
     dates = sorted(study.days)
+
+    def jobs():
+        for date in dates:
+            da = study.days[date]["daa"]
+            signals = frozen["days"][date] if frozen else empty
+            instant = datetime.fromisoformat(date).replace(tzinfo=zone)
+            inputs = ["reset-score", digest, scipy.__version__, battery.model_dump(), cfg, operation.model_dump(),
+                      da.product_minutes, da.prices, signals]
+            key = sha256(json.dumps(inputs, sort_keys=True, allow_nan=False).encode()).digest()
+            yield key, (battery, da, signals, cfg["blockMinutes"], instant, operation)
+
+    parallel = score_only and not operation.carry and cache and cache.workers > 1 and len(dates) >= 8
+    stream = cache.independent(jobs(), score_day) if parallel else None
     for i, day in enumerate(dates):
         progress(dict(currentDate=day, completedDays=i))
+        if stream:
+            totals = next(stream)
+            daily.append(dict(date=day, totalRevenue=totals["marginEUR"]+totals["wearEUR"],
+                              wearAdjustedMargin=totals["marginEUR"], wearCost=totals["wearEUR"],
+                              cycles=totals["cycles"]))
+            continue
         market = study.days[day]["daa"]
         midnight = datetime.fromisoformat(day).replace(tzinfo=zone)
         data = frozen["days"][day] if frozen else empty
@@ -173,7 +199,7 @@ def optimize_joint(study, battery, frozen, progress, operation, *, compare=True,
                 cache.remember(key, (totals, rows, states))
         if not following:
             states.clear()
-        points = [delivery(r, battery) for r in rows]
+        points = [] if score_only else [delivery(r, battery) for r in rows]
         extras = {}
         if frozen:
             extras = {k: totals[k] for k in CONTRIBUTIONS}
@@ -197,6 +223,9 @@ def optimize_joint(study, battery, frozen, progress, operation, *, compare=True,
     if operation.carry and frozen and compare:
         replay_without_calls(study, battery, daily, operation, cfg["blockMinutes"]//15, progress)
     progress(dict(currentDate=dates[-1], completedDays=len(dates)))
+    if score_only:
+        return dict(daily=daily, **{k: fsum(d[k] for d in daily) for k in
+                    ("totalRevenue", "wearCost", "wearAdjustedMargin", "cycles")})
     summary = {k: fsum(d[k] for d in daily) for k in
                ("totalRevenue", "wearCost", "wearAdjustedMargin", "cycles", "internalDischargedMWh")}
     metadata = dict(source="reserve.py", sha256=digest, wrapperVersion="joint-2",

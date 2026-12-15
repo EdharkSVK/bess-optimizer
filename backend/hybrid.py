@@ -9,12 +9,12 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pyomo.environ as pyo
-from pydantic import Field
+from pydantic import Field, model_validator
 from pyomo.opt import SolverStatus, TerminationCondition
 
 from .btm import Costs, Inputs, SolarSearch, stats, fixed_cost
 from .domain import Battery, MARKETS
-from .engine import CalculationError, close, solver_info, solver_path
+from .engine import CalculationError, close, solve_day, solver_info, solver_path
 from .profiles import HOUR, UTC, year_start
 
 QUARTER = timedelta(minutes=15)
@@ -30,10 +30,18 @@ class HybridRequest(Inputs):
     pvMWp: float = Field(ge=0)
     importLimitMW: float = Field(ge=0)
     exportLimitMW: float = Field(ge=0)
-    charging: Literal["pv", "pv_grid"] = "pv"
+    charging: Literal["pv", "pv_grid", "compare"] = "pv"
+    importFee: float | None = Field(default=None, ge=0)
+    gridConnection: float = Field(default=0, ge=0)
     studyMode: Literal["historical", "weather"] = "historical"
     priceYear: int | None = None
     battery: Battery
+
+    @model_validator(mode="after")
+    def check_compare(self):
+        if self.charging == "compare" and (not self.search or self.importLimitMW <= 0):
+            raise ValueError("Comparing charging rules requires sizing and a positive import limit.")
+        return self
 
 
 def utc_hours(day, zone):
@@ -135,8 +143,13 @@ def solve_hybrid_stage(request, market, data, pv, previous, previous_wear, solve
                                                  if q % 4 else pyo.Constraint.Skip)
     wear_rate = battery.wearCostPerMWh * DURATION / eta
     model.wear = pyo.Expression(expr=wear_rate * sum(model.discharge.values()))
+    # Import and export are mutually exclusive, so the prior metered import is
+    # the negative part of the previous position, independent of financial closures.
+    fee = request.importFee or 0.
+    previous_fee = fee * DURATION * float(np.maximum(-previous, 0).sum())
+    fee_change = fee * DURATION * sum(model.grid_to_battery.values()) - previous_fee
     model.objective = pyo.Objective(expr=sum(DURATION * data.prices[q] * (model.net[q] - float(previous[q]))
-                                              for q in model.q) - model.wear + previous_wear,
+                                              for q in model.q) - model.wear + previous_wear - fee_change,
                                       sense=pyo.maximize)
     result = solver.solve(model, timelimit=30, load_solutions=False)
     if result.solver.status != SolverStatus.ok or result.solver.termination_condition != TerminationCondition.optimal:
@@ -170,22 +183,55 @@ def solve_hybrid_stage(request, market, data, pv, previous, previous_wear, solve
     revenue = DURATION * delta * np.asarray(data.prices)
     wear = float(wear_rate * discharge.sum())
     gross = float(revenue.sum())
-    close(gross - wear + previous_wear, pyo.value(model.objective),
+    gain = gross - wear + previous_wear - fee * DURATION * float(grid.sum()) + previous_fee
+    close(gain, pyo.value(model.objective),
           1e-5 + 1e-7 * abs(gross), "hybrid stage cash flow")
+    if gain < -(1e-5 + 1e-7 * abs(gross)):
+        raise CalculationError("Keeping the previous hybrid position would be more profitable.")
     return dict(net=net, wear=wear, pvCharge=pv_charge, pvExport=pv_export, gridCharge=grid, discharge=discharge,
                 export=export, soc=soc, curtail=np.maximum(pv - pv_charge - pv_export, 0), gross=gross,
                 trade=dict(price=data.prices, buy=buy - buy_close, sell=sell - sell_close, buyToClose=buy_close,
                            sellToClose=sell_close, revenue=revenue))
 
 
+def grid_stages(markets, battery, pv):
+    """Use the exact standalone tie policy when the site imposes no extra constraints."""
+    stages = {}
+    power = battery.maxPowerMW
+    for name, stage in solve_day(markets, battery, solver_path()).items():
+        charge = power * np.asarray(stage["charge"])
+        discharge = power * np.asarray(stage["discharge"])
+        trades = {label: power * np.asarray(stage[key]) for label, key in
+                  (("buy", "buy"), ("sell", "sell"), ("buyToClose", "buyClose"), ("sellToClose", "sellClose"))}
+        stages[name] = dict(net=discharge-charge, wear=stage["wearCost"], gross=stage["totalRevenue"],
+                            soc=stage["soc"], pvCharge=pv, pvExport=pv, curtail=pv,
+                            gridCharge=charge, discharge=discharge, export=discharge,
+                            trade=dict(**trades, price=markets[name].prices, revenue=stage["revenue"]))
+    return stages
+
+
 def hybrid_day(request, markets, pv, solver, day, detail=False):
     previous, wear = np.zeros(len(pv)), 0.
-    stages = {}
+    power = request.battery.maxPowerMW
+    equivalent = (request.charging == "pv_grid" and not request.importFee and not np.any(pv)
+                  and 0 < power <= min(request.importLimitMW, request.exportLimitMW))
+    stages = grid_stages(markets, request.battery, pv) if equivalent else {}
     for market in MARKETS:
         if market not in markets:
             continue
         try:
-            stage = solve_hybrid_stage(request, market, markets[market], pv, previous, wear, solver)
+            stage = stages.get(market) or solve_hybrid_stage(request, market, markets[market], pv, previous, wear, solver)
+            trades = stage["trade"]
+            change = trades["sell"] + trades["sellToClose"] - trades["buy"] - trades["buyToClose"]
+            if (np.max(abs(previous + change - stage["net"])) > 1e-6
+                    or np.any(trades["buyToClose"] > np.maximum(previous, 0) + 1e-6)
+                    or np.any(trades["sellToClose"] > np.maximum(-previous, 0) + 1e-6)):
+                raise CalculationError("Hybrid market positions do not reconcile.")
+            close(float(np.dot(change, trades["price"])) * DURATION, stage["gross"],
+                  1e-5 + 1e-7 * abs(stage["gross"]), "hybrid trades")
+            fee_delta = (request.importFee or 0.) * DURATION * float(
+                stage["gridCharge"].sum() - np.maximum(-previous, 0).sum())
+            stage["gain"] = stage["gross"] - (stage["wear"] - wear) - fee_delta
         except Exception as exc:
             raise CalculationError(f"{day} / {market.upper()}: {exc}") from exc
         previous, wear = stage["net"], stage["wear"]
@@ -196,6 +242,12 @@ def hybrid_day(request, markets, pv, solver, day, detail=False):
                    margin=sum(totals.values()) - wear, pvMWh=float(pv.sum() * DURATION))
     for flow in ("pvCharge", "pvExport", "gridCharge", "discharge", "export", "curtail"):
         metrics[flow + "MWh"] = float(final[flow].sum() * DURATION)
+    metrics["importFees"] = metrics["gridChargeMWh"] * (request.importFee or 0.)
+    metrics["margin"] -= metrics["importFees"]
+    if "daa" in stages and len(stages) > 1:
+        metrics["matchedDayAhead"] = stages["daa"]["gain"]
+    close(sum(s["gain"] for s in stages.values()), metrics["margin"],
+          1e-5 + 1e-7 * abs(metrics["margin"]), "hybrid incremental wear")
     if not detail:
         return metrics
     start = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo("Europe/Prague")).astimezone(UTC)
@@ -243,7 +295,10 @@ def run_hybrid(request, study, catalog, scenarios, coverage, progress):
         result["typical"] = [dict(datetime=f"2000-01-01T{i//4:02}:{15*(i%4):02}:00",
                                   **{k:float(v[i]/len(keys)) for k,v in profile.items()}) for i in range(96)]
         if request.costs:
-            capital, opex = fixed_cost(request, request.costs)
+            terms = request.costs
+            if request.charging == "pv_grid":
+                terms = terms.model_copy(update={"connection": terms.connection + request.gridConnection})
+            capital, opex = fixed_cost(request, terms)
             share = len(keys) / ((date.fromisoformat(keys[0]).replace(month=12,day=31)).timetuple().tm_yday)
             result.update(capitalCharge=capital*share, fixedOpex=opex*share,
                           net=result["margin"] - (capital+opex)*share)
