@@ -6,6 +6,7 @@ import {request} from '../lib/api';
 import {chartTick,compact,euro,tip} from '../lib/format';
 import {Popover} from './StudyTools';
 import type {PeriodGrain} from '../lib/resultViews';
+import {DesignTools,BlockFields} from './DesignTools';
 import {SizeCurve} from './SizeCurve';
 import StudyResults from './StudyResults';
 
@@ -19,6 +20,7 @@ export function SearchSetup({value,change,automatic=true}:{automatic?:boolean;va
           onChange={e=>change({...value,stepMW:e.target.valueAsNumber})}/></label></details>:
       <label key={k}>{label}<input type="number" step="any" min=".01" placeholder="Required"
         value={Number.isFinite(value[k])?value[k]:''} onChange={e=>change({...value,[k]:e.target.valueAsNumber})}/></label>)}</div>}
+    {automatic&&value.adaptive&&<BlockFields value={value} change={patch=>change({...value,...patch})}/>}
     {automatic&&value.adaptive&&<details><summary>Screening time · {value.screenMinutes?value.screenMinutes+' min':'no time limit'}</summary>
       <label>Pause after (minutes)<input type="number" step="any" min=".01" max="1440"
         value={value.screenMinutes??''} onChange={e=>change({...value,screenMinutes:e.target.value===''?null:e.target.valueAsNumber})}/></label>
@@ -125,13 +127,15 @@ export function SearchGrid({search,data,costs,change,url,power}:GridProps){
       {!!data?.untested&&<p className="notice">{data.untested} newly affordable {data.untested===1?'size needs':'sizes need'} dispatch. Use Edit inputs to calculate them.</p>}
     </section>
     {!data||!picked?<p role="status">Updating ranking…</p>:<>
+      <DesignTools cells={cells} row={picked} label={size} select={show} budget={budget} maximum={search.limitMW}
+        durations={durations} blocks={!!search.powerBlockKW}/>
       <SizeCurve cells={cells} select={show} seedCount={search.seedCount} verified={search.verified}/>
       <section id="size-matrix" className="size-panel space-y-3">
         <div className="row-line"><div><h2>{summary}</h2>
           {winner&&<p className="grid-winner">{size(winner)} · {money(winner.net)}{winner.net!<=0?' vs €0 for no build':''}</p>}</div>
           <span className="case-tag">{search.tested} tested · {cells.filter(c=>!c.eligible).length} over budget</span>
         </div>
-        {search.adaptive&&<p className="sub">Starting grid · Additional sizes are listed above.</p>}
+        <details><summary>Starting grid and budget exclusions</summary>
         <div className="overflow-auto"><table className="choice-grid power-grid" aria-label="Full study net contribution by power and duration">
           <thead><tr><th>MW / h</th>{durations.map(h=><th key={h}>{fmt(h)} h</th>)}</tr></thead>
           <tbody>{powers.map((mw,i)=><tr key={mw}><th>{fmt(mw)} MW</th>
@@ -145,7 +149,7 @@ export function SearchGrid({search,data,costs,change,url,power}:GridProps){
             })}</tr>)}</tbody>
         </table></div>
         <div className="keyline flex-wrap"><span>★ Highest net</span><span><i style={{background:'#c44a42'}}/>Loss</span>
-          <span><i style={{background:'#09816d'}}/>Profit</span><span>Deeper colour means larger amounts.</span></div>
+          <span><i style={{background:'#09816d'}}/>Profit</span><span>Deeper colour means larger amounts.</span></div></details>
         <div className="row-line selected-size" aria-live="polite">
           <div><strong>{size(picked)} · {fmt(picked.hours)} h</strong>
             <p className="sub">CAPEX {money(picked.capex)} · {picked.eligible?(picked.tested?'Period net '+money(picked.net):'Calculation needed'):money(picked.capex-budget)+' over budget'}</p></div>

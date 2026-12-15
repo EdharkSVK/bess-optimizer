@@ -241,7 +241,7 @@ def register_sizing(app, lock, studies, runs, cleanup, enqueue):
                     result["joint"] = context["joint"]["info"]
                 return result
 
-            count = len(batteries) + (EXTRA+2 if adaptive else 0)
+            count = len(batteries) + (EXTRA+2+2*int(bool(body.search.powerBlockKW)) if adaptive else 0)
             return enqueue("sizing", len(study.days) * count, work, context)
 
     def lookup(run_id, complete=True):

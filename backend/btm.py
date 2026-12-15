@@ -36,6 +36,7 @@ class Size(Inputs):
 
 
 class SolarSearch(Inputs):
+    targetPercent: float = Field(default=95, ge=1, le=100)
     unit: Literal["MW", "%"] = "%"
     limit: float = Field(gt=0, le=1e6)
     step: float = Field(ge=.000001, le=1e6)
@@ -43,9 +44,13 @@ class SolarSearch(Inputs):
     budget: float | None = Field(default=None, ge=0, le=1e12)
     refine: bool = False
     adaptive: bool = False
+    powerBlockKW: float | None = Field(default=None, ge=.001, le=1e9)
+    energyBlockKWh: float | None = Field(default=None, ge=.001, le=1e9)
 
     @model_validator(mode="after")
     def check_grid(self):
+        if bool(self.powerBlockKW) != bool(self.energyBlockKWh):
+            raise ValueError("Provide both power and energy block sizes.")
         if self.refine and self.adaptive:
             raise ValueError("Choose one search method.")
         if self.step > self.limit or self.count > 24:

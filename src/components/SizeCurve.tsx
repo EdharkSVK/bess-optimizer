@@ -10,10 +10,10 @@ interface Point {
 const fmt=(n:number)=>n.toLocaleString('en-GB',{maximumFractionDigits:4});
 const size=(r:Point)=>fmt(r.mw)+' MW / '+fmt(r.mwh)+' MWh';
 
-export function SizeCurve({cells,select,solar=false,verified=[],proven=false,seedCount}:{
-  cells:Point[];select:(id:number)=>void;solar?:boolean;verified?:number[];proven?:boolean;seedCount?:number;
+export function SizeCurve({cells,select,solar=false,verified=[],proven=false,target=95,seedCount}:{
+  cells:Point[];select:(id:number)=>void;solar?:boolean;verified?:number[];proven?:boolean;target?:number;seedCount?:number;
 }){
-  const [share,setShare]=useState(95);
+  const [share,setShare]=useState(target);
   const [returns,setReturns]=useState(false);
   const grid=cells.filter(c=>c.mw>0);
   const ranked=grid.filter(c=>c.eligible&&c.tested&&c.net!=null)
@@ -48,7 +48,7 @@ export function SizeCurve({cells,select,solar=false,verified=[],proven=false,see
     {efficient?<><div className="row-line"><b>{proven?'Continuous optimum · hourly replay checked':'Best found'} · {money(best.net)}</b>
       <button className="text-action" onClick={()=>select(best.id)}>{size(best)}</button></div>
       <div className="row-line"><label>Keep at least {share}% of peak net
-        <input className="block w-full" type="range" min="80" max="100" step="1" value={share} onChange={e=>setShare(e.target.valueAsNumber)}/></label>
+        <input className="block w-full" type="range" min={Math.min(80,target)} max="100" step="any" value={share} onChange={e=>setShare(Math.round(e.target.valueAsNumber*10)/10)}/></label>
         <div><p className="sub">Lowest tested CAPEX · {money(efficient.capex)}</p>
           <button className="text-action" onClick={()=>select(efficient.id)}>{size(efficient)} · {money(efficient.net)} net</button></div></div>
       <p className="sub">{efficient.id===best.id?'The same size meets both criteria.':

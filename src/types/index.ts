@@ -84,9 +84,10 @@ export interface Costs {
   energy:number|null; power:number|null; connection:number|null; fixed:number|null; variable?:number;
   life:number|null; discount:number|null; availability:number|null; realisation:number|null; illustrative:boolean;
 }
-export interface SearchInputs {adaptive?:boolean; screenMinutes?:number|null; stepMW:number; budget:number; costs:Costs}
+export interface SearchInputs {powerBlockKW?:number|null;energyBlockKWh?:number|null;adaptive?:boolean; screenMinutes?:number|null; stepMW:number; budget:number; costs:Costs}
 export interface SearchConfig extends SearchInputs {limitMW:number; durations:number[]}
 export interface Candidate {
+  package?:boolean;
   mw:number; mwh:number; hours:number; capex:number; eligible:boolean;
   revenue:number|null; margin:number|null; cycles:number|null; net:number|null;
   irrPercent:number|null; paybackYears:number|null

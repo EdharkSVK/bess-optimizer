@@ -1,3 +1,5 @@
+import {ReuseFile} from './Datasets';
+import {rememberFile} from '../lib/datasets';
 import {useContext} from 'react';
 import {Sources} from '../lib/sources';
 import {useRef, useState} from 'react';
@@ -29,13 +31,14 @@ export function DatasetRow({prefix='',market,included,source,file,choose,toggle,
     <div className="dataset-origin">{file?.name??source??'Optional CSV'}</div>
     <div className="dataset-actions">
       {choose?<><input ref={picker} hidden id={prefix+'file-'+market} aria-label={label+' CSV'} type="file" accept=".csv,text/csv"
-        onChange={e=>{const f=e.target.files?.[0];if(f)choose(f);e.target.value='';}}/>
+        onChange={e=>{const f=e.target.files?.[0];if(f){choose(f);void rememberFile(market,f);}e.target.value='';}}/>
         <a aria-label={'Download '+label+' template'} title="Download template" download href={'/examples/'+market+'.csv'}><Download size={16}/></a>
         <button className="outline-action" aria-label={'Upload '+label} onClick={()=>picker.current?.click()}><Upload size={15}/>{file||included?'Replace':'Upload'}</button>
         {file&&<button aria-label={'Remove '+label} onClick={()=>choose()}><X size={17}/></button>}
       </>:locked?<span className="sub">{included?'Included':'Excluded'}</span>:
         <button className="size-chip" aria-label={(included?'Remove ':'Include ')+label} aria-pressed={included} onClick={toggle}>{included?'Included':'Include'}</button>}
     </div>
+    {choose&&!locked&&<ReuseFile kind={market} choose={choose}/>}
     {children}
   </div>;
 }
@@ -99,7 +102,8 @@ export default function ReserveSetup({options,files,combined,change,reuse,saved,
     {csv&&!frozen&&<details className="form-extra"><summary>CSV format and combined files</summary>
       <p>Each file uses <code>datetime,price</code> in €/MW/h. Auto uses the longest interval up to 240 minutes aligned with all starts. For sparse data select the interval explicitly or include a minutes column. For activation add fraction and activation_price in €/MWh, or activated_mw with procured_mw.</p>
       <p>Combined files replace individual uploads. Include minutes, offset timestamps and named columns.</p>
-      <input type="file" accept=".csv,text/csv" multiple aria-label="Combined reserve CSV files" onChange={e=>{void importBundle(Array.from(e.target.files??[]));e.target.value='';}}/>
+      <ReuseFile kind="combined" choose={f=>void importBundle([f])}/>
+      <input type="file" accept=".csv,text/csv" multiple aria-label="Combined reserve CSV files" onChange={e=>{const list=Array.from(e.target.files??[]);void importBundle(list);list.forEach(f=>void rememberFile('combined',f));e.target.value='';}}/>
       <a className="text-action" href="/examples/reserves.csv" download>Combined CSV example</a>
       {importError&&<p role="alert">{importError}</p>}
     </details>}

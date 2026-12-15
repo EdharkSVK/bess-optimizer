@@ -1,3 +1,5 @@
+import {ReuseFile} from './Datasets';
+import {rememberFile} from '../lib/datasets';
 import { useState } from 'react';
 import type { StudyPreview } from '../types';
 import type { FormEvent } from 'react';
@@ -104,7 +106,9 @@ export default function OpportunityScreen({ study: currentStudy }: { study?: Stu
       {(btm || hybrid) && <>{input('pv','PV size (MWp)',.001)}{input('limit','Export limit (MW)')}</>}
       {btm ? <>{input('load','Annual site load (MWh)',.001)}{input('buy','Import tariff (€/MWh)')}{input('sell','Export tariff (€/MWh)')}</> :
         <>{linked && <label className="text-sm sm:col-span-2"><input type="checkbox" checked={!upload} onChange={e => setUpload(!e.target.checked)}/> Use standalone prices · {sourceLabel} · {linked.preview.modelledDays} days</label>}
-        {(!linked || upload) && <label>Day-ahead CSV · datetime, price (€/MWh)<input className={field} required type="file" accept=".csv,text/csv" onChange={e=>setFile(e.target.files?.[0])}/></label>}</>}
+        {(!linked || upload) && <div><label>Day-ahead CSV · datetime, price (€/MWh)<input className={field} required={!file} type="file" accept=".csv,text/csv" onChange={e=>{
+          const f=e.target.files?.[0];if(f){setFile(f);void rememberFile('daa',f);}e.target.value='';
+        }}/></label>{file&&<p>{file.name}</p>}<ReuseFile kind="daa" choose={setFile}/></div>}</>}
       {kind === 'Standalone BESS' && <p className="sm:col-span-2 text-sm text-slate-400">Uses the full day-ahead optimizer for this duration and one extra hour. Fixed 85% efficiency, €20/MWh wear, no daily cycle limit. Select a market and preview prices under Standalone BESS to reuse them here.</p>}
       {input('hurdle','Minimum battery uplift ('+unit(kind)+')')}
       <label>Basis of site inputs<select className={field} value={source} onChange={e=>setSource(e.target.value)}><option>Indicative assumptions</option><option>Client-confirmed inputs</option></select></label>

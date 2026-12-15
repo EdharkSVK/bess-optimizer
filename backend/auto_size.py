@@ -6,13 +6,15 @@ from time import monotonic
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .domain import Battery
-from .refinement import affordable_start
+from .refinement import affordable_start, packages
 from .economics import Costs, coverage_check, installed_cost, screen
 
 
 class Search(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     adaptive: bool = False
+    powerBlockKW: float | None = Field(default=None, ge=.001, le=1e9)
+    energyBlockKWh: float | None = Field(default=None, ge=.001, le=1e9)
     screenMinutes: float | None = Field(default=None, gt=0, le=1440)
     stepMW: float = Field(ge=.01)
     budget: float = Field(gt=0, le=1e12)
@@ -20,6 +22,8 @@ class Search(BaseModel):
 
     @model_validator(mode="after")
     def check_costs(self):
+        if bool(self.powerBlockKW) != bool(self.energyBlockKWh):
+            raise ValueError("Provide both power and energy block sizes.")
         c = self.costs
         if c.mode != "parametric" or c.offers or None in (c.energy, c.power, c.connection,
                                                            c.fixed, c.discount, c.life):
@@ -209,6 +213,19 @@ def adaptive_search(study, context, progress, compare, search, grid, groups):
                     score(cell)
                     grid.append(cell)
         choices = finalists(grid)
+        if search.powerBlockKW:
+            for p,e in packages(choices[0]["mw"],choices[0]["mwh"],search,
+                                lambda h:min(config["limitMW"],ceiling(h)),config["durations"],
+                                1 if context.get("joint") else .01):
+                existing=next((r for r in grid if abs(r["mw"]-p)<1e-10 and abs(r["mwh"]-e)<1e-10),None)
+                if existing:
+                    existing["package"]=True
+                    continue
+                cell=dict(mw=p,mwh=e,hours=e/p,eligible=True,package=True)
+                cell["capex"]=installed_cost(battery(cell).model_dump(),costs)
+                score(cell)
+                grid.append(cell)
+            choices = finalists(grid)
         if actual + len(choices) > limit:
             raise Pause
         tested = count

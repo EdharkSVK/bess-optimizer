@@ -8,7 +8,8 @@ from .economics import annuity, battery_opex, project_returns
 from .engine import CalculationError
 from .profiles import replay_load
 from .reference import digest, model_hash
-from .refinement import EXTRA, ROUNDS, affordable_start, propose
+from .continuous_project import solar_sizes, solve_project
+from .refinement import packages, EXTRA, ROUNDS, affordable_start, propose
 
 
 def price_projects(data, costs, budget):
@@ -49,9 +50,13 @@ def price_projects(data, costs, budget):
         if r["net"] > value:
             frontier.append(r["id"])
             value = r["net"]
-    return dict(data, cells=cells, top=[r["id"] for r in ordered[:5]], winner=best["id"],
+    same = data["terms"] == digest([costs.model_dump(), budget])
+    target = data.get("targetPercent",95)*best["net"]/100
+    lean = min((r for r in ordered if r["net"] >= target-1e-6),key=lambda r:r["projectCapex"])
+    return dict(data, cells=cells, lean=lean["id"], proven=same and data.get("peakVerified",False),
+                targetProven=same and data.get("targetVerified",False), top=[r["id"] for r in ordered[:5]], winner=best["id"],
                 solarBest=solar["id"], stagedBest=staged["id"], frontier=frontier, untested=0,
-                repriced=data["terms"] != digest([costs.model_dump(), budget]))
+                repriced=not same)
 
 
 def prepare_projects(context, cache, cancel):
@@ -68,6 +73,10 @@ def prepare_projects(context, cache, cancel):
     active = {"solar":0, "staged":1, "joint":solar_count}[plan.goal]
     batteries = 1 if count == 1 else q.count*len(q.durations) + (EXTRA if q.adaptive else 0)
     total = (solar_count + active*batteries + 4)*count
+    if count == 1:
+        total += 9  # PV optimum, continuous proposals, target and checks
+    if q.powerBlockKW:
+        total += 4*count
     if total > 6000:
         raise ValueError(f"Up to {total:,} site-year evaluations. Choose fewer profiles, years or starting sizes (limit 6,000).")
 
@@ -86,14 +95,14 @@ def prepare_projects(context, cache, cancel):
         traces = {0:zeros}
         cells = [dict(id=0,pv=0.,mw=0.,mwh=0.,hours=0.,tested=True,operating=0.,increment=0.,
                       wear=0.,discharge=0.,curtail=0.)]
-        data = dict(pv=plan.limit, pvPlan=plan.model_dump(), basis="site", period=1., annualYears=1,
+        data = dict(targetPercent=q.targetPercent,pv=plan.limit, pvPlan=plan.model_dump(), basis="site", period=1., annualYears=1,
                     terms=digest([costs.model_dump(), q.budget]), cells=cells,
-                    reference=dict(version="1.9.2", model=model_hash(), policy="hourly-annual",
+                    reference=dict(version="1.11.0", model=model_hash(), policy="hourly-annual",
                                    physicalInputs=digest([repr(key) for key,*_ in units])))
         raw = req.model_copy(update={"costs":None})
         done = hits = 0
         base = {}
-        visited = set()
+        visited = {}
 
         def check():
             if cancel.is_set():
@@ -108,7 +117,6 @@ def prepare_projects(context, cache, cancel):
             key_size = (pv,p,e)
             if replay is None and key_size in visited:
                 return
-            visited.add(key_size)
             rows = []
             for key, year, load, factor in units:
                 check()
@@ -132,6 +140,7 @@ def prepare_projects(context, cache, cancel):
                     raise CalculationError("Full site-year replay disagrees with the project search.")
                 return
             index = len(cells)
+            visited[key_size] = index
             if not p:
                 base[pv] = index
             traces[index] = rows
@@ -200,20 +209,76 @@ def prepare_projects(context, cache, cancel):
 
         for pv in seeds:
             score(pv)
-        for _ in range(2):
-            refine_pv("solarBest")
+        single = count == 1
+        if single:
+            _, year, load, sun = units[0]
+            solar_peak = solar_sizes(load,sun,req,roof)
+            if solar_peak:
+                score(solar_peak)
+        else:
+            for _ in range(2):
+                refine_pv("solarBest")
         data["solarCandidates"] = [0, *base.values()]
         if plan.goal=="staged":
             storage(cells[price()["solarBest"]]["pv"])
+
+        def candidate(solution):
+            if solution is None:
+                return
+            pv,p,e,_ = solution
+            if pv > 0:
+                score(pv)
+                if p > 0:
+                    score(pv,p,e)
+
+        data["peakVerified"] = single and plan.goal == "solar"
         if plan.goal=="joint":
+            if single and roof:
+                check()
+                progress(dict(current="Solving PV, power and energy together"))
+                solution = solve_project(req,year,load,sun,roof)
+                candidate(solution)
+                if solution:
+                    ranked = price()
+                    bound = max(solution[3],ranked["cells"][ranked["solarBest"]]["net"])
+                    data["peakVerified"] = abs(ranked["cells"][ranked["winner"]]["net"]-bound)<.005
+            # Retain PV-first and operating points for the response curve.
             for pv in list(base):
-                storage(pv)
-            for _ in range(2):
-                refine_pv("winner")
+                if not any(r["pv"]==pv and r["mw"] for r in cells):
+                    storage(pv)
+            if not data["peakVerified"]:
+                for _ in range(2):
+                    refine_pv("winner")
         ranking = price()
         peak = ranking["cells"][ranking["winner"]]["net"]
-        lean = min((r for r in ranking["cells"] if r["eligible"] and r["net"]>=.95*peak),
-                   key=lambda r:r["projectCapex"])
+        if single and peak>0:
+            check()
+            target = q.targetPercent*peak/100
+            pv_only = solar_sizes(load,sun,req,roof,target)
+            if pv_only:
+                score(pv_only)
+            lower = pv_only*costs.pvCapexPerMWp if pv_only else float("inf")
+            if plan.goal=="joint":
+                progress(dict(current=f"Minimising project CAPEX at {q.targetPercent:g}% savings"))
+                solution = solve_project(req,year,load,sun,roof,target)
+                candidate(solution)
+                lower = min(lower,solution[3]) if solution else None
+            ranking = price()
+            lean = ranking["cells"][ranking["lean"]]
+            data["targetVerified"] = (data["peakVerified"] and lower is not None
+                                      and abs(lower-lean["projectCapex"]) < .01)
+        if q.powerBlockKW:
+            for index in {ranking["winner"], ranking["lean"]}:
+                row = ranking["cells"][index]
+                pv = row["pv"]
+                maximum = q.limit*(1 if q.unit=="MW" else pv/100)
+                for p,e in packages(row["mw"],row["mwh"],q,lambda _: maximum,q.durations):
+                    investment = pv*costs.pvCapexPerMWp + battery_capital(p,e,costs)
+                    if q.budget is None or investment <= q.budget*(1+1e-12):
+                        score(pv,p,e)
+                        cells[visited[pv,p,e]]["package"] = True
+        ranking = price()
+        lean = ranking["cells"][ranking["lean"]]
         verified = sorted({ranking["winner"], ranking["solarBest"], ranking["stagedBest"], lean["id"]})
         for i in verified:
             r = cells[i]

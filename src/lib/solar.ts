@@ -156,9 +156,11 @@ export function batteryCapital(costs:ProjectCosts,mw:number,mwh:number){
 }
 
 export interface SolarSearch {
+  powerBlockKW?:number|null;energyBlockKWh?:number|null;targetPercent?:number;
   unit:'MW'|'%'; limit:number; step:number; durations:number[]; budget:number|null; refine:boolean; adaptive?:boolean;
 }
 export interface SolarCell {
+  package?:boolean;
   pv?:number; policy?:'pv'|'pv_grid'; gridCharge?:number;pvCharge?:number;batteryNet?:number;gridConnection?:number;
   id:number; mw:number; mwh:number; hours:number; tested:boolean; eligible:boolean;
   capex:number; projectCapex:number; opex:number; capitalCharge:number;
@@ -166,6 +168,7 @@ export interface SolarCell {
   increment?:number; net?:number; projectNet?:number; irrPercent?:number|null; paybackYears?:number|null;
 }
 export interface SolarRanking {
+  targetPercent?:number;lean?:number;targetProven?:boolean;
   paired?:boolean;pvPlan?:PVPlan;solarBest?:number;stagedBest?:number;repriced?:boolean;
   seedCount?:number; verified?:number[]; proven?:boolean; cells:SolarCell[]; top:number[]; frontier:number[]; winner:number; untested:number;
   basis:'site'|'historical'|'weather'; annualYears:number; period:number; pv:number; cached:number; evaluations:number;

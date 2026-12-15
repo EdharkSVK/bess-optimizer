@@ -81,3 +81,50 @@ def propose(cells, ceiling, minimum=0):
                     extra.append((p,h))
                     seen.add(key(p,h))
     return extra
+
+
+def packages(mw, mwh, search, ceiling, durations, minimum=0):
+    """Nearby whole equipment blocks, filtered before full dispatch."""
+    if not mw or not search.powerBlockKW or not search.energyBlockKWh:
+        return []
+    dp, de = search.powerBlockKW/1000, search.energyBlockKWh/1000
+    candidates = []
+    for i in {max(1,floor(mw/dp)), max(1,ceil(mw/dp))}:
+        p = i*dp
+        if p < minimum:
+            continue
+        lo = max(1,ceil(p*min(durations)/de-1e-10))
+        hi = floor(p*max(durations)/de+1e-10)
+        if hi < lo:
+            continue
+        for j in {min(hi,max(lo,floor(mwh/de))), min(hi,max(lo,ceil(mwh/de)))}:
+            e = j*de
+            if p <= ceiling(e/p)*(1+1e-12):
+                candidates.append((p,e))
+    return sorted(candidates,key=lambda x:(abs(x[0]-mw)/dp+abs(x[1]-mwh)/de,x))[:2]
+
+
+def physical_seeds(units, request, maximum):
+    """Probe connection bottlenecks and actual solar/spread windows before bisection."""
+    import numpy as np
+    hours = sorted(request.search.durations)
+    overflow, available, windows = [], [], []
+    eta = request.battery.roundtripEfficiency
+    for _, _, _, (markets, pv) in units:
+        output = np.asarray(pv)
+        available.append(float(output.max()))
+        overflow.append(float(np.maximum(output-request.exportLimitMW,0).max()))
+        prices = np.asarray(markets["daa"].prices)
+        future = np.maximum.accumulate(prices[::-1])[::-1]
+        spread = future*eta-prices-request.battery.wearCostPerMWh*np.sqrt(eta)
+        windows.append(.25*np.count_nonzero((spread>0) & (output>0)))
+    anchors = [request.exportLimitMW]
+    if request.charging != "pv":
+        anchors.append(request.importLimitMW)
+    anchors += [np.median(overflow),np.median(available),min(maximum,request.exportLimitMW)/4]
+    power = sorted({float(p) for p in anchors if 0 < p <= maximum})
+    window = max(hours[0], min(hours[-1],float(np.median(windows))))
+    for h in dict.fromkeys([hours[0],window,hours[-1],*hours]):
+        for p in dict.fromkeys(anchors):
+            if p in power:
+                yield float(p),h

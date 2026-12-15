@@ -1,3 +1,5 @@
+import {rememberPeriod} from './lib/datasets';
+import {DatasetNotice,ReusePeriod} from './components/Datasets';
 import {Sources,offline} from './lib/sources';
 import type {SaveSolar,SolarKind,SolarSnapshot} from './lib/solar';
 import { useRef, useEffect, useState } from 'react';
@@ -119,7 +121,7 @@ function App() {
   const plan=automatic?previewSearch(search,params.maxPowerMW,durations,joint):undefined;
   const count=plan?.tested??durations.length;
   const adaptive=automatic&&search.adaptive;
-  const workload=(count+(adaptive?14:0))*(study?.preview.modelledDays??0);
+  const workload=(count+(adaptive?(search.powerBlockKW?16:14):0))*(study?.preview.modelledDays??0);
   const validSizes = durations.length <= 24 && durations.every((h,i) => Number.isFinite(h) && h > 0 && (!i || h - durations[i-1] >= 1e-6));
   const validBattery = (adaptive?(study?.preview.modelledDays??0)<=4750:workload<=9500) && validSizes && (compare || (Number.isFinite(params.capacityMWh) && params.capacityMWh >= .01)) &&
     Number.isFinite(params.maxPowerMW) && params.maxPowerMW >= .01 &&
@@ -210,7 +212,7 @@ function App() {
   function restoreSizes(batteries:BessParameters[],config?:SearchConfig){
     auto(!!config);
     if(config){
-      configure({adaptive:config.adaptive,screenMinutes:config.screenMinutes,stepMW:config.stepMW,budget:config.budget,costs:config.costs});
+      configure({powerBlockKW:config.powerBlockKW,energyBlockKWh:config.energyBlockKWh,adaptive:config.adaptive,screenMinutes:config.screenMinutes,stepMW:config.stepMW,budget:config.budget,costs:config.costs});
       setParams({...batteries[0],maxPowerMW:config.limitMW,capacityMWh:config.limitMW*config.durations[0]});
       setCompare(true);
       setSizes(config.durations.join(', '));
@@ -278,6 +280,7 @@ function App() {
     resetRun();setWorking(true);showPreview(undefined);
     try{
       const data=frozen&&study?study:await (linked?validateStudy(files,'Europe/Prague','auto',period):validateStudy(files,timezone,product));
+      if(!frozen&&linked&&period.zone==='CZ')rememberPeriod(period);
       setStudy(data);
       if(joint&&data.preview.canRun&&!issue&&!reuse)await calculate(true,data);
     }catch(e){setError((e as Error).message);}
@@ -427,7 +430,7 @@ function App() {
               invalidate();setLinked(true);setFiles(({ida,idc})=>({...(ida?{ida}:{}),...(idc?{idc}:{})}));
             }}>Use built-in day-ahead</button>}
           </div>
-          <p className="sub">Included datasets enter the calculation. Upload a CSV to include it, or remove it to exclude it.</p>
+          <p className="sub">Included datasets enter the calculation. Upload or reuse a CSV to include it.</p><DatasetNotice/>
           {needed.length>0&&<div className="notice">Reattach {needed.map(k=>marketLabels[k as keyof typeof marketLabels]??k).join(', ')}.
             <button className="text-action" onClick={()=>{requireFiles([]);if(options.source==='csv')setOptions({...options,services:options.services.filter(k=>!!priceFiles[k]||!!uploads.length)});}}>Skip missing files</button></div>}
           <fieldset disabled={busy} className="space-y-4 min-w-0">
@@ -437,6 +440,9 @@ function App() {
             <div className="dataset-list">{study.preview.markets.map(m=><DatasetRow key={m} market={m} included locked source="Saved prices"/>)}</div>
             <p className="sub">Changing the source requires reattaching uploaded prices.</p>
           </div>:<>
+              {sources.configured&&<ReusePeriod current={linked&&period.zone==='CZ'?period:undefined} choose={range=>{
+                changeFile('daa');setLinked(true);setPeriod({zone:'CZ',...range});
+              }}/>}
               {linked && <div className="desk-fields">
                 <label className="block text-sm text-slate-300">Day-ahead bidding zone
                   <select className={inputClass+' mt-1.5'} value={period.zone} onChange={e => { invalidate(); setPeriod({...period,zone:e.target.value}); }}>
@@ -497,7 +503,7 @@ function App() {
               }}>Auto size</button>
             </div>
             {automatic&&<><label>Search method<select className="mt-1 w-full" value={adaptive?'adaptive':'grid'}
-              onChange={e=>{resetRun();configure({...search,adaptive:e.target.value==='adaptive',
+              onChange={e=>{resetRun();configure({...search,adaptive:e.target.value==='adaptive',powerBlockKW:null,energyBlockKWh:null,
                 stepMW:e.target.value==='adaptive'&&!(search.stepMW<=params.maxPowerMW&&params.maxPowerMW/search.stepMW<=24&&search.stepMW>=(joint?1:.01))?stepFor(params.maxPowerMW):search.stepMW});}}>
               <option value="grid">Full grid</option><option value="adaptive">Find optimal size · adaptive</option></select></label>
               {adaptive&&<p className="sub">Test the starting grid, then refine MW and MWh around two leaders. Each test covers every eligible day. The shortest and longest durations set the bounds. Use two or more for a range.</p>}</>}

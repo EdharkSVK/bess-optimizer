@@ -1,3 +1,4 @@
+import {UploadedData} from './Datasets';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { StudyPreview, JointInfo } from '../types';
 import type { ReactNode, RefObject } from 'react';
@@ -80,7 +81,7 @@ export default function SolarWorkspaces({ children, study, reserves, workspace, 
     </header>
     <div hidden={!standalone}>{children}</div>
     <main hidden={standalone} className="flex-study other-space mx-auto max-w-[1440px] px-6 py-6">
-      {profiles&&<section className="space-y-4 mb-5"><h1>Data library</h1>
+      {profiles&&<section className="space-y-4 mb-5"><h1>Data library</h1><UploadedData/>
         {study?<MarketPreview key={study.studyId} study={study} info={reserves} compact={false}/>:<p>Preview prices in Standalone BESS to inspect market coverage.</p>}
       </section>}
       {profiles&&!catalog&&<div className="mb-4 space-y-2">

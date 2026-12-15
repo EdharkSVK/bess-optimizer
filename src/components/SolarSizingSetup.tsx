@@ -1,3 +1,4 @@
+import {BlockFields} from './DesignTools';
 import {useState} from 'react';
 import {number} from '../lib/solarUi';
 import type {ProjectCosts,SolarSearch} from '../lib/solar';
@@ -51,7 +52,7 @@ export function SolarGridFields({q,pv,change,project=false,singleSite=false,smal
     </div>
     <div className="battery-fields">
       <NumberField label={'Maximum power ('+unit+')'} value={visible(q.limit*factor)} onChange={v=>change({...q,limit:numeric(v)/factor,step:q.adaptive?Math.max(.000001,numeric(v)/(3*factor)):q.step})}/>
-      {singleSite?<p className="sub">Continuous battery sizing at each PV size</p>:q.adaptive?<details><summary>Starting grid · {number(q.step*factor,4)} {unit} step</summary>
+      {singleSite?<p className="sub">Continuous battery sizing · shortest and longest selected durations set the bounds</p>:q.adaptive?<details><summary>Starting grid · {number(q.step*factor,4)} {unit} step</summary>
         <NumberField label={'Power step ('+unit+')'} value={visible(q.step*factor)} onChange={v=>change({...q,step:numeric(v)/factor})}/></details>:
         <NumberField label={'Power step ('+unit+')'} value={visible(q.step*factor)} onChange={v=>change({...q,step:numeric(v)/factor})}/>}
     </div>
@@ -65,8 +66,9 @@ export function SolarGridFields({q,pv,change,project=false,singleSite=false,smal
         onClick={()=>{toggle(+custom);add('');}}>Add duration</button>
     </div>
     <div className="battery-fields"><BudgetField project={project} value={q.budget} change={budget=>change({...q,budget})}/>
-      {!singleSite&&<label>Search method<select className="mt-1 w-full" value={q.adaptive?'adaptive':q.refine?'quick':'full'} onChange={e=>change({...q,adaptive:e.target.value==='adaptive',refine:e.target.value==='quick'})}>
+      {!singleSite&&<label>Search method<select className="mt-1 w-full" value={q.adaptive?'adaptive':q.refine?'quick':'full'} onChange={e=>change({...q,...(project?{}:{powerBlockKW:null,energyBlockKWh:null}),adaptive:e.target.value==='adaptive',refine:e.target.value==='quick'})}>
         <option value="full">Full grid</option>{!project&&!paired&&<option value="quick">Coarse then refine</option>}<option value="adaptive">Find optimal size · adaptive</option></select></label>}</div>
+    {(project||q.adaptive)&&<BlockFields value={q} change={patch=>change({...q,...patch})}/>}
     <p className="sub">{project?'The budget covers PV, storage and connection together.':'The budget covers battery CAPEX including connection.'} Leave blank for no limit.
       {q.adaptive&&!singleSite&&' Start with your grid and refine MW and MWh between the shortest and longest durations. Select two or more durations for a range.'}
       {q.refine&&' Sample alternate steps and endpoints, then test neighbours of the leading battery. This can miss a better size.'}</p>

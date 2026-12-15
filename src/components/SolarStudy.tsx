@@ -1,10 +1,12 @@
+import {rememberPeriod} from '../lib/datasets';
+import {DatasetNotice,ReusePeriod} from './Datasets';
 import {useContext,useEffect,useState,type RefObject} from 'react';
 import {ArrowRight,Check,ChevronLeft,Play,Save,SlidersHorizontal} from 'lucide-react';
 import {request,validateStudy} from '../lib/api';
 import {Sources} from '../lib/sources';
 import {markets,marketLabels,type Market} from '../types';
 import {solarNames,type SolarSnapshot,type SolarSettings,type SolarKind,type SaveSolar,type Catalog,
-  type SolarCell,type SolarSearchResult,type Overrides,type HybridResult,type BtmResult,type Technology} from '../lib/solar';
+  type SolarCell,type Pricing,type SolarSearchResult,type Overrides,type HybridResult,type BtmResult,type Technology} from '../lib/solar';
 import {defaultBattery,number,useSolarJob} from '../lib/solarUi';
 import {estimate,readSetup,saveSetup} from '../lib/setup';
 import {NumberField,BatteryFields,JobProgress} from './SolarUi';
@@ -110,7 +112,7 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
   const costs=s.costs;
 
   const pv=plan?.limit??(btm?sizes[0]?.pvMWp:s.pvMWp);
-  const search=auto&&solarOnly?{...defaultSearch,budget:auto.budget}:auto;
+  const search=auto&&solarOnly?{...defaultSearch,budget:auto.budget,targetPercent:auto.targetPercent}:auto;
   const grid=search?previewGrid(search,pv!,costs&&s.charging==='pv_grid'?{...costs,connection:(costs.connection??0)+(s.gridConnection??0)}:costs):undefined;
 
   const dataIssue=missing.length?'Reattach missing CSVs or use defaults.':
@@ -120,7 +122,9 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
       !valid(s.importTariff)||!valid(s.exportTariff)?'Enter both tariffs.':''):
     !study?.preview.canRun?'Preview valid day-ahead prices.':
     !weather&&!priceYears.some(y=>years.includes(y)||years.includes(y-1)&&profiles.pv)?'Choose matching PV years or use weather sensitivity.':'';
-  const systemIssue=plan&&!(plan.step>0&&plan.limit>=plan.step&&plan.limit/plan.step<=24+1e-10)?'Choose up to 24 PV levels within the site limit.':
+  const systemIssue=search&&(search.powerBlockKW!=null||search.energyBlockKWh!=null)&&![search.powerBlockKW,search.energyBlockKWh].every(v=>v!=null&&v>=.001&&v<=1e9)?'Enter both commercial block sizes or leave both blank.':
+    search&&search.targetPercent!=null&&!(search.targetPercent>=1&&search.targetPercent<=100)?'Choose a savings target between 1% and 100%.':
+    plan&&!(plan.step>0&&plan.limit>=plan.step&&plan.limit/plan.step<=24+1e-10)?'Choose up to 24 PV levels within the site limit.':
     !btm&&s.charging==='compare'&&!positive(s.importLimitMW)?'Comparing grid access requires a positive import limit.':
     !btm&&s.charging!=='pv'&&(!valid(s.gridConnection??0)||!valid(s.importFee??0))?'Check import fees and grid costs.':
     same&&!(auto.durations[0]>=.01&&auto.durations[0]<=168)?'Enter physical dimensions between 0.01 and 168 hours.':
@@ -154,7 +158,7 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
   function invalidate(){preview(undefined);freeze(false);update({});}
   async function validate(){
     work(true);warn('');
-    try{preview(await validateStudy(files,'Europe/Prague',linked?'auto':product,linked?{...period,zone:'CZ'}:undefined));}
+    try{preview(await validateStudy(files,'Europe/Prague',linked?'auto':product,linked?{...period,zone:'CZ'}:undefined));if(linked)rememberPeriod(period);}
     catch(e){warn((e as Error).message);preview(undefined);}
     finally{work(false);}
   }
@@ -166,6 +170,17 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
       {charging:cell.policy??base.charging,battery:{...base.battery,maxPowerMW:cell.mw,capacityMWh:cell.mwh}})};
     update(config);
     edit(true);go(1);
+  }
+  function rerun(terms:Pricing){
+    if(!last||busy||edited||!last.settings.search)return;
+    if(!last.name&&!window.confirm('Replace unsaved results after a successful search?'))return;
+    const revised={...last.settings,costs:terms.costs,search:{...last.settings.search,budget:terms.budget}};
+    const body={...revised,pvProfileId:last.profiles.pv?.id,loadProfileId:last.profiles.load?.id,studyId:last.study?.studyId};
+    set({...s,costs:terms.costs,search:revised.search});edit(true);go(3);startClock(Date.now());warn('');
+    void job.start('/api/'+kind+'/runs',body,run=>{
+      complete({...last,settings:revised,run,name:'',view:undefined});setView(undefined);
+      mark(false);setDraft(undefined);saveSetup(storage);edit(false);go(0);
+    });
   }
   function calculate(){
     if(problem||busy)return;
@@ -209,7 +224,7 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
     </div>
     {last&&<div hidden={editing}>
       {edited&&<p className="notice">Showing the last completed study. Your draft has not been calculated.</p>}
-      {last.run.result&&'search' in last.run.result?<SolarSearchResults key={last.run.runId} snapshot={last} view={view} setView={setView} result={last.run.result} adoptDesign={edited?undefined:adoptDesign}
+      {last.run.result&&'search' in last.run.result?<SolarSearchResults key={last.run.runId} snapshot={last} view={view} setView={setView} result={last.run.result} adoptDesign={edited?undefined:adoptDesign} rerun={edited?undefined:rerun}
         apply={(pricing,search)=>{
           const settings={...last.settings,costs:pricing.costs,search:{...last.settings.search!,budget:pricing.budget}};
           complete({...last,name:'',settings,run:{...last.run,result:{...last.run.result as SolarSearchResult,search}}});
@@ -230,6 +245,7 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
       <div className={'setup-layout '+(step===0?'markets-step':'')}>
         <fieldset className="space-y-4" disabled={busy}>
           {step===0&&<>
+            <DatasetNotice/>
             {missing.length>0&&<div className="notice row-line">Reattach {missing.join(', ')}.
               <button className="text-action" onClick={()=>require([])}>Use defaults for missing files</button></div>}
             {!btm&&<section className="size-panel space-y-3">
@@ -238,6 +254,9 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
                 sources.configured&&!linked&&<button className="text-action" onClick={()=>{invalidate();link(true);upload(Object.fromEntries(Object.entries(files).filter(([k])=>k!=='daa')));}}>Use built-in day-ahead</button>}
               </div>
               <p className="sub">Czech delivery · Day-ahead required. Add either or both intraday stages.</p>
+              {sources.configured&&!frozen&&<ReusePeriod current={linked?period:undefined} choose={range=>{
+                const next={...files};delete next.daa;upload(next);link(true);dates(range);invalidate();
+              }}/>}
               {linked&&!frozen&&<div className="battery-fields">{(['start','end'] as const).map(k=><label key={k}>{k==='start'?'From':'Through'}
                 <input type="date" min="2016-01-01" value={period[k]} onChange={e=>{dates({...period,[k]:e.target.value});invalidate();}}/></label>)}</div>}
               <div className="dataset-list">{markets.map(m=>frozen?
@@ -367,6 +386,12 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
                 setPairEnergy(input(v));update({search:{...auto,durations:[input(v)/auto.limit]}});
               }}/>
               <BudgetField value={auto.budget} change={budget=>update({search:{...auto,budget}})}/>
+            </div>}
+            {btm&&auto&&(plan||auto.adaptive)&&<div className="space-y-2">
+              <h3>Capital efficiency</h3>
+              <NumberField label="Minimum share of peak net savings (%)" min={1} max={100} value={visible(auto.targetPercent??95)}
+                onChange={v=>update({search:{...auto,targetPercent:numeric(v)}})}/>
+              <p className="sub">Compare maximum net savings and lowest upfront cost at this target. {years.length*sites.length===1&&(!plan||plan.goal==='joint')?'One site-year allows continuous sizing with hourly verification.':'The comparison uses tested designs.'}</p>
             </div>}
             {auto&&!solarOnly&&!same&&<SolarGridFields small={small} paired={s.charging==='compare'} project={!!plan} singleSite={!!plan&&years.length*sites.length===1} q={auto} pv={previewPower} change={search=>update({search})}/>}
             {hasBattery&&<><h3>Battery settings</h3><div className="battery-fields">

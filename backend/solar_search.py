@@ -5,7 +5,7 @@ from math import fsum
 from statistics import median
 from zoneinfo import ZoneInfo
 
-from .refinement import EXTRA, ROUNDS, affordable_start, finalists, propose
+from .refinement import EXTRA, ROUNDS, affordable_start, finalists, propose, packages, physical_seeds
 from .reference import digest, model_hash
 from .btm import continuous_size, BtmRequest, Size, battery_capital, evaluate
 from .economics import annuity, annual_periods, battery_opex, project_returns
@@ -69,7 +69,12 @@ def reprice(data, costs, budget):
             frontier.append(r["id"])
     if "certificate" in data:
         data = dict(data, proven=data["certificate"] == digest([costs.model_dump(), budget]))
-    return dict(data, cells=cells, top=[r["id"] for r in ranked[:5]], frontier=frontier,
+    if "terms" in data:
+        data = dict(data, repriced=data["terms"] != digest([costs.model_dump(),budget]))
+    winner = frontier[-1] if frontier else 0
+    target = (cells[winner].get("net") or 0.)*data.get("targetPercent",95)/100
+    lean = min((r for r in ranked if r["net"] >= target-1e-6),key=lambda r:r["capex"],default=cells[0]) if winner else cells[0]
+    return dict(data, cells=cells, lean=lean["id"], targetProven=bool(data.get("targetVerified") and not data.get("repriced")), top=[r["id"] for r in ranked[:5]], frontier=frontier,
                 winner=frontier[-1] if frontier else 0, untested=len(eligible)-len(ranked))
 
 
@@ -121,6 +126,7 @@ def prepare_search(context, coverage, cache, cancel, workers=None):
 
     paired = not btm and request.charging == "compare"
     data = grid(request)
+    data.update(terms=digest([request.costs.model_dump(),search.budget]),targetPercent=search.targetPercent)
     if not btm:
         data["paired"] = paired
         for cell in data["cells"]:
@@ -156,6 +162,15 @@ def prepare_search(context, coverage, cache, cancel, workers=None):
     if paired:
         # Evaluate both permissions on the union of each policy's proposed sizes.
         planned = 2 * len(available) + (4 * EXTRA + 6 + 2*int(gray_edge is not None) if search.adaptive else 0)
+    # Reserve capacity for replay and whole-block alternatives first.
+    if search.adaptive:
+        planned += 1 + int(continuous)*2
+        if search.powerBlockKW:
+            planned += 8 if paired else 2
+    probes = 0
+    if search.adaptive and not btm:
+        probes = max(0,min(16,(50000//count-1-planned)//(2 if paired else 1)))
+        planned += probes*(2 if paired else 1)
     total = count * (1 + planned)
     if total > (6000 if btm else 50000):
         raise ValueError("Search too large. Reduce the scenarios, durations or power levels, or use coarse search.")
@@ -212,7 +227,7 @@ def prepare_search(context, coverage, cache, cancel, workers=None):
             inputs = sha256()
             for key, year, label, _ in units:
                 inputs.update(repr((key, year, label)).encode())
-            data.update(seedCount=len(cells)-1, reference=dict(version="1.9.2", model=model_hash(),
+            data.update(seedCount=len(cells)-1, reference=dict(version="1.11.0", model=model_hash(),
                         physicalInputs=inputs.hexdigest(), policy="hourly-annual" if btm else "sequential-empty-daily"))
 
         def test(cell, replay=False):
@@ -308,7 +323,16 @@ def prepare_search(context, coverage, cache, cancel, workers=None):
                     return max_power
                 return min(max_power, (search.budget - costs.connection - (request.gridConnection if policy=="pv_grid" else 0))/unit)
 
-            def add(p, h):
+            def add(p, h, package=False):
+                if p<=0:
+                    return
+                matches = [r for r in cells if r.get("tested") and abs(r["mw"]-p)<1e-10
+                           and abs(r["hours"]-h)<1e-10]
+                if matches:
+                    if package:
+                        for r in matches:
+                            r["package"]=True
+                    return
                 e = p*h
                 capex = battery_capital(p, e, costs)
                 if not btm and request.charging == "pv_grid":
@@ -322,6 +346,9 @@ def prepare_search(context, coverage, cache, cancel, workers=None):
                 test(cell)
                 if paired:
                     partner(cell)
+                if package:
+                    cell["package"]=True
+                    cells[-1]["package"]=True
 
             if gray_edge is not None:
                 add(gray_edge, min(search.durations))
@@ -334,8 +361,21 @@ def prepare_search(context, coverage, cache, cancel, workers=None):
                     p = min(p, ceiling(h))
                     if p > 0 and not any(c["mw"] == p and c["hours"] == h for c in cells):
                         add(p,h)
-            for _ in range(ROUNDS):
+            used = 0
+            if probes:
+                for p,h in physical_seeds(units,request,max_power):
+                    if used >= min(10,probes):
+                        break
+                    start = len(cells)
+                    add(p,h)
+                    used += int(len(cells)>start)
+            old_peak = None
+            for turn in range(ROUNDS + (2 if probes else 0)):
                 ranking = reprice(data, costs, search.budget)
+                value = ranking["cells"][ranking["winner"]]["net"]
+                if turn>=ROUNDS and (used>=probes or (value>0 and value-old_peak<=.001*value)):
+                    break
+                old_peak = value
                 policies = ["pv", "pv_grid"] if paired else [None if btm else request.charging]
                 additions = {}
                 for policy in policies:
@@ -343,14 +383,42 @@ def prepare_search(context, coverage, cache, cancel, workers=None):
                     for p,h in propose(subset, lambda duration: ceiling(duration, policy)):
                         additions[p,h] = None
                 for p,h in additions:
+                    if turn>=ROUNDS:
+                        if used>=probes:
+                            break
+                        used += 1
                     add(p,h)
             ranking = reprice(data, costs, search.budget)
+            if continuous and bound>0:
+                from .continuous_project import solve_project
+                target = bound*search.targetPercent/100
+                # Fixed PV capital is outside the battery budget and objective.
+                solution = solve_project(request,year,*values,data["pv"],
+                                         baseline[0]+target,fixed_pv=data["pv"])
+                if solution:
+                    p,e = solution[1:3]
+                    if p>0:
+                        add(p,e/p)
+                    ranking = reprice(data,costs,search.budget)
+                    efficient = ranking["cells"][ranking["lean"]]
+                    data["targetVerified"] = abs(efficient["capex"]-solution[3])<.01 and efficient["net"]>=target-1e-6
+            if search.powerBlockKW:
+                for policy in policies:
+                    candidates = [r for r in ranking["cells"] if r.get("policy")==policy]
+                    best = finalists(candidates)
+                    if best:
+                        for p,e in packages(best[0]["mw"],best[0]["mwh"],search,
+                                            lambda h: ceiling(h,policy),search.durations):
+                            add(p,e/p,True)
+                ranking = reprice(data,costs,search.budget)
             verified = [0] + [c["id"] for c in finalists(ranking["cells"])]
             if paired:
                 for policy in ("pv", "pv_grid"):
                     for c in finalists([r for r in ranking["cells"] if r.get("policy") == policy]):
                         if c["id"] not in verified:
                             verified.append(c["id"])
+            if ranking["lean"] not in verified:
+                verified.append(ranking["lean"])
             for index in verified:
                 test(cells[index], replay=True)
             data["verified"] = verified

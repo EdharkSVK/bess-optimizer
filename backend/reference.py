@@ -13,14 +13,14 @@ def digest(value):
 
 
 def model_hash():
-    sources = ("engine", "joint", "reserve", "hybrid", "btm", "solar_search", "pv_search", "economics", "auto_size", "refinement")
+    sources = ("engine", "joint", "reserve", "hybrid", "btm", "solar_search", "pv_search", "continuous_project", "economics", "auto_size", "refinement")
     return sha256(b"".join(Path(__file__).with_name(k+".py").read_bytes() for k in sources)).hexdigest()
 
 
 def manifest(study, context):
     prices = {d: {m: (v.product_minutes, v.prices) for m,v in markets.items()} for d,markets in study.days.items()}
     policy = context.get("operation")
-    info = dict(version="1.8.2", model=model_hash(), timezone=study.timezone, prices=digest(prices),
+    info = dict(version="1.11.0", model=model_hash(), timezone=study.timezone, prices=digest(prices),
                 dates=digest(list(study.days)), days=len(prices), services=digest(context.get("joint")),
                 policy=policy or "sequential-empty-daily", products=sorted({f"{m}:{v.product_minutes}"
                     for day in study.days.values() for m,v in day.items()}),

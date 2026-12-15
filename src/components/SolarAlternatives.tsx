@@ -1,9 +1,11 @@
 import {useState} from 'react';
-import {chartColors,euro} from '../lib/format';
+import {CartesianGrid,ResponsiveContainer,Scatter,ScatterChart,Tooltip,XAxis,YAxis} from 'recharts';
+import {Expand} from './StudyTools';
+import {chartColors,chartTick,compact,euro,tip} from '../lib/format';
 import {money} from '../lib/screen';
 import {number} from '../lib/solarUi';
 import type {SolarCell,SolarRanking,SolarSearchResult} from '../lib/solar';
-import {SolarPlot} from './SolarDispatch';
+
 
 import {size} from '../lib/solarLabels';
 
@@ -28,12 +30,7 @@ export function Permissions({data,result,row,select,sizing}:{result:SolarSearchR
   const gray=tested.filter(r=>r.policy==='pv_grid');
   const g=green.find(r=>r.eligible),a=gray.find(r=>r.eligible);
   const pairs=green.map(c=>[c,gray.find(d=>c.mw===d.mw&&c.mwh===d.mwh)] as const).filter(pair=>pair[1]);
-  const powers=[...new Set(green.map(r=>r.mw))].sort((a,b)=>a-b).map(mw=>{
-    const candidates=tested.filter(r=>r.eligible&&r.mw===mw);
-    const green=candidates.find(r=>r.policy==='pv');
-    const gray=candidates.find(r=>r.policy==='pv_grid');
-    return {datetime:fmt(mw),...(green?{green:green.net!}:{}),...(gray?{gray:gray.net!}:{}),id:candidates[0]?.id};
-  });
+  const powers=new Set(tested.filter(r=>r.eligible).map(r=>r.mw));
   const pair=pairs.find(pair=>pair.some(c=>c===row))??pairs[0];
   const left=pair?.[0],right=pair?.[1];
   function difference(){
@@ -54,12 +51,10 @@ export function Permissions({data,result,row,select,sizing}:{result:SolarSearchR
       ['PV alone',data.cells[0]],['Leading green battery',g??data.cells[0]],['Leading gray battery',a??data.cells[0]]
     ]}/>
     {(!g||!a)&&<p className="notice">At least one charging policy has no tested battery within budget.</p>}
-    {sizing&&powers.length>1&&<>
+    {sizing&&powers.size>1&&<>
       <h3>Additional net by battery power · MW</h3>
-      <SolarPlot data={powers} unit="€" select={i=>select(powers[i].id)} series={[
-        {key:'green',label:'PV only',color:chartColors.teal,group:'green'},
-        {key:'gray',label:'PV + grid',color:chartColors.blue}]}/>
-      <p className="sub">Best affordable duration at each tested MW for each policy. Select a power to compare the winning battery under both rules.</p>
+      <ResponseChart cells={tested} select={select}/>
+      <p className="sub">Best affordable duration at each tested MW for each policy. Select a point to inspect that battery.</p>
       {best.net!>0&&lean&&<div className="row-line"><label>Keep at least {share}% of peak net
         <input type="range" min={80} max={100} value={share} onChange={e=>setShare(+e.target.value)}/></label>
         <button className="text-action" onClick={()=>select(lean.id)}>{size(lean)} · {money(best.capex-lean.capex)} less upfront for {euro(best.net!-lean.net!)} less net</button></div>}
@@ -80,37 +75,55 @@ export function Permissions({data,result,row,select,sizing}:{result:SolarSearchR
   </section>;
 }
 
+function ResponseChart({cells,select,project=false}:{cells:SolarCell[];select:Options['select'];project?:boolean}){
+  const groups=project?['PV alone','With storage']:['Green','Gray'];
+  const colors=project?[chartColors.pv,chartColors.teal]:[chartColors.teal,chartColors.blue];
+  const series=groups.map((name,i)=>{
+    const seen=new Set<number>();
+    return cells.filter(c=>c.eligible&&Number(project?!!c.mw:c.policy==='pv_grid')===i)
+      .map(c=>({id:c.id,x:project?c.pv!*1000:c.mw,y:c.net!,name}))
+      .filter(p=>{if(seen.has(p.x))return false;seen.add(p.x);return true;}).sort((a,b)=>a.x-b.x);
+  });
+  return <Expand title={project?'Savings by PV capacity':'Net by battery power'}>
+    <div className="mode-buttons">{groups.map((g,i)=>series[i].length>0&&<b key={g} style={{color:colors[i]}}>{i?'◆':'●'} {g}</b>)}</div>
+    <ResponsiveContainer width="100%" height={260} minWidth={0}>
+      <ScatterChart margin={{left:2,right:25,top:15,bottom:8}}>
+        <CartesianGrid stroke="#dce5ec" vertical={false}/>
+        <XAxis type="number" dataKey="x" tick={chartTick} tickFormatter={v=>fmt(v)} minTickGap={20}/>
+        <YAxis type="number" dataKey="y" tick={chartTick} tickFormatter={v=>'€'+compact(v)} width={70} domain={['auto','auto']}/>
+        <Tooltip content={({payload})=>{
+          const p=payload?.[0]?.payload;
+          return p?<div style={{...tip,padding:10}}><b>{p.name} · {euro(p.y)}</b><p>{size(cells.find(c=>c.id===p.id)!)}</p></div>:null;
+        }}/>
+        {series.map((points,i)=><Scatter key={i} data={points} fill={colors[i]} isAnimationActive={false}
+          shape={i?'diamond':'circle'} line={project&&!i} cursor="pointer" onClick={p=>select(p.payload.id)}/>)}
+      </ScatterChart>
+    </ResponsiveContainer>
+  </Expand>;
+}
+
 export function Projects({data,row,select,overview=false}:Options&{overview?:boolean}){
-  const [share,set]=useState(95);
   const eligible=data.cells.filter(r=>r.eligible).sort(order);
   const best=data.cells[data.winner],solar=data.cells[data.solarBest!],staged=data.cells[data.stagedBest!];
   const plan=data.pvPlan!;
-  const lean=eligible.filter(c=>c.net!>=best.net!*share/100).sort((a,b)=>a.projectCapex-b.projectCapex)[0];
+  const share=data.targetPercent??95;
+  const lean=data.lean!=null?data.cells[data.lean]:eligible.filter(c=>c.net!>=best.net!*share/100-1e-6).sort((a,b)=>a.projectCapex-b.projectCapex)[0];
   const choices:[string,SolarCell][]=[['PV alone',solar]];
   if(plan.goal!=='solar')choices.push(['PV first, then BESS',staged]);
-  if(plan.goal==='joint')choices.push(['Best combined search result',best]);
-  const points=[...new Set(eligible.map(c=>c.pv!))].sort((a,b)=>a-b).map(p=>{
-    const options=eligible.filter(c=>c.pv===p);
-    const base=options.find(c=>!c.mw)!,battery=options.find(c=>c.mw);
-    return {datetime:fmt(p*1000),pv:base.net!,...(battery?{storage:battery.net!}:{}),id:options[0].id};
-  });
+  if(plan.goal==='joint')choices.push([data.proven?'Maximum net':'Highest tested net',best]);
+  if(best.net!>0)choices.push([(data.targetProven?'Minimum CAPEX':'Lowest tested CAPEX')+' · '+share+'%',lean]);
   return <section className="size-panel space-y-3">
     <h2>Annual net savings vs grid only</h2>
     <Choices choices={choices} row={row} select={select}/>
-    {plan.goal==='joint'&&<p>Allowing PV to change adds <b>{euro(best.net!-staged.net!)}/year</b> over PV-first sizing.
+    {best.net!>0&&<p>Keeping at least {share}% of peak savings frees up <b>{money(best.projectCapex-lean.projectCapex)}</b> upfront for {euro(best.net!-lean.net!)} less per year.</p>}
+    {plan.goal==='joint'&&best.id!==0&&<p>Allowing PV to change adds <b>{euro(best.net!-staged.net!)}/year</b> over PV-first sizing.
       Storage at the winning PV capacity adds <b>{euro(best.batteryNet!)}/year</b> vs the same PV alone.</p>}
     {!best.id&&<p className="notice">No affordable tested project improves on grid only.</p>}
     {best.pv===plan.limit&&<p className="notice">The leading design reaches the site limit.</p>}
-    {data.repriced&&<p className="notice">Repriced tested configurations. Rerun sizing to refresh PV and storage proposals.</p>}
-    {!overview&&<>
+    {!overview&&eligible.length>1&&<>
       <h3>PV capacity · kWp</h3>
-      <SolarPlot data={points} unit="€/year" select={i=>select(points[i].id)} series={[
-        {key:'pv',label:'PV alone',color:chartColors.pv,group:'pv'},
-        ...(plan.goal==='solar'?[]:[{key:'storage',label:'Best tested with storage',color:chartColors.teal}])]}/>
-      <p className="sub">Select a column to open the highest net at that PV size. Missing bars have no eligible storage trial. PV levels include refined steps.</p>
-      {best.net!>0&&<div className="row-line"><label>Keep at least {share}% of peak savings
-        <input type="range" min={80} max={100} value={share} onChange={e=>set(+e.target.value)}/></label>
-        <button className="text-action" onClick={()=>select(lean.id)}>{size(lean)} · {money(best.projectCapex-lean.projectCapex)} less upfront for {euro(best.net!-lean.net!)} less per year</button></div>}
+      <ResponseChart cells={eligible} select={select} project/>
+      <p className="sub">Select a point for the tested design at that PV size. Diamonds show the highest net with storage where evaluated.</p>
     </>}
   </section>;
 }

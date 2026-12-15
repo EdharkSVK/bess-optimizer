@@ -1,3 +1,5 @@
+import {ReuseFile} from './Datasets';
+import {rememberFile} from '../lib/datasets';
 import {useEffect,useRef,useState} from 'react';
 import {Check,Download,Upload,X} from 'lucide-react';
 import {CartesianGrid,Line,LineChart,ResponsiveContainer,Tooltip,XAxis,YAxis,Legend} from 'recharts';
@@ -15,10 +17,10 @@ export function ProfileRow({kind,info,source,onChange,working,required}:{
   const [error,warn]=useState('');
   const pv=kind==='pv';
   const label=pv?'PV generation':'Site consumption';
-  async function upload(file:File){
+  async function upload(file:File,reuse=false){
     const data=new FormData();data.append('file',file);
     working(true);warn('');
-    try{onChange(await request<ProfileInfo>('/api/profiles/upload/'+kind,{method:'POST',body:data}));}
+    try{onChange(await request<ProfileInfo>('/api/profiles/upload/'+kind,{method:'POST',body:data}));if(!reuse)void rememberFile(kind,file);}
     catch(e){warn((e as Error).message+' The previous selection is still active.');}
     finally{working(false);}
   }
@@ -41,6 +43,7 @@ export function ProfileRow({kind,info,source,onChange,working,required}:{
     </div>
     {info&&<p className="col-span-full sub">{info.intervals.toLocaleString()} intervals · {info.start.slice(0,10)} – {new Date(Date.parse(info.end)-1).toISOString().slice(0,10)} UTC · {number(info.total)} {pv?'full-load hours':'MWh'}</p>}
     {required&&<p className="col-span-full notice">Reattach the {label.toLowerCase()} CSV or <button className="text-action" onClick={()=>onChange()}>use built-in profile</button>.</p>}
+    <ReuseFile kind={kind} choose={f=>void upload(f,true)}/>
     {error&&<p role="alert" className="col-span-full">{error}</p>}
   </div>;
 }
