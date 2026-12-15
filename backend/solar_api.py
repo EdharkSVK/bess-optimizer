@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+from hashlib import sha256
 import gzip
 import json
 from dataclasses import asdict
@@ -13,7 +14,7 @@ from typing import Literal
 from threading import Event
 from zoneinfo import ZoneInfo
 
-from fastapi import HTTPException, UploadFile
+from fastapi import HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
@@ -22,6 +23,7 @@ from .btm import BtmRequest, Costs, Inputs, candidate_sizes, evaluate, run_btm
 from .engine import CalculationError, solver_info
 from .hybrid import HybridRequest, hybrid_day, new_solver, prepare_hybrid, pv_quarters, run_hybrid
 from .profiles import ProfileCatalog, replay_load
+from .presets import VERSION, local_grid, method
 from .library import database, Name
 from .solar_inputs import parse_profile, summary, StudyProfiles
 from .screening import ScreenRequest, screen
@@ -89,7 +91,12 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
             raise HTTPException(422, str(exc)) from exc
         if estimate:
             return dict(total=total,limit=6000 if kind=="btm" else 50000)
-        return enqueue(kind, total, work, context, cancel)
+        def run(progress):
+            result = work(progress)
+            if kind == "btm" and "search" in result:
+                result["loadSources"] = context[3].sources
+            return result
+        return enqueue(kind, total, run, context, cancel)
 
     @app.post("/api/solar/{run_id}/pause")
     def pause_search(run_id: str, paused: bool):
@@ -142,6 +149,7 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
             raise HTTPException(422, "Maximum profile size is 16 MiB.")
         try:
             meta, values = parse_profile(raw, kind, file.filename)
+            meta["sha256"] = sha256(raw).hexdigest()
         except (ValueError, csv.Error) as exc:
             raise HTTPException(422, str(exc)) from exc
         with lock:
@@ -151,11 +159,48 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
         return dict(id=key, **meta)
 
     @app.get("/api/profiles/load/{site}")
-    def load_profile(site: str):
+    def load_profile(site: str, year: int | None = Query(None, ge=1900, le=2099),
+                     annual: float | None = Query(None, gt=0, allow_inf_nan=False),
+                     loadProfileId: str | None = None, pvProfileId: str | None = None,
+                     technology: Literal["residential", "industrial"] | None = None):
         try:
-            return summary(catalog.loads()[site], 60)
+            if loadProfileId:
+                with lock:
+                    cleanup()
+                    item = uploads.get(loadProfileId)
+                    if not item or item["meta"]["kind"] != "load":
+                        raise HTTPException(404, "Consumption profile expired. Reattach the CSV.")
+                    item["touched"] = time.monotonic()
+                meta = item["meta"]
+                values = next(iter(item["values"].values())).reshape(-1, 60 // meta["minutes"]).mean(axis=1)
+                source = upload_source(meta)
+            else:
+                values, source = catalog.load_input(site)
+            if year is None:
+                return summary(values, 60)
+            mapped = replay_load(values, year, annual or float(values.sum()), source)
+            factor = None
+            if pvProfileId:
+                with lock:
+                    item = uploads.get(pvProfileId)
+                    if not item or item["meta"]["kind"] != "pv":
+                        raise HTTPException(404, "PV profile expired. Reattach the CSV.")
+                    item["touched"] = time.monotonic()
+                if year not in item["meta"]["fullYears"]:
+                    raise ValueError("Select a complete year.")
+                factor = item["values"][year].reshape(len(mapped), -1).mean(axis=1)
+            elif technology:
+                factor = get_pv(technology, year)
+            return dict(**summary(mapped, 60), year=year, source=source, hourly=mapped.tolist(),
+                        pv=factor.tolist() if factor is not None else None,
+                        local=[t.isoformat(timespec="hours") for t in local_grid(year)])
         except (KeyError, OSError, ValueError):
             raise HTTPException(404, "Consumption profile unavailable.") from None
+
+    def upload_source(meta):
+        return dict(id="Uploaded load", label=meta["filename"], kind="uploaded", version=VERSION,
+                    method=method("uploaded"), source=dict(source=meta["filename"],
+                    sourceYear=meta["years"][0], sourceSha256=meta.get("sha256")))
 
     def inputs(body):
         btm = isinstance(body, BtmRequest)
@@ -182,12 +227,16 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
             available = catalog.years()
             selected = body.years if btm and body.years else available
             pv = {y: catalog.pv(body.technology, y) for y in selected}
+        sources = {}
         if not btm:
             loads = {}
-        elif "load" not in overrides:
-            data = catalog.loads()
-            loads = {k:data[k] for k in (body.sites or data)}
-        return StudyProfiles(pv, loads, overrides)
+        elif "load" in overrides:
+            sources["Uploaded load"] = upload_source(overrides["load"])
+        else:
+            loads = {}
+            for key in body.sites or catalog.loads():
+                loads[key], sources[key] = catalog.load_input(key)
+        return StudyProfiles(pv, loads, overrides, sources)
 
     @app.post("/api/solar/{run_id}/save", status_code=201)
     def save_solar(run_id: str, body: SolarSave):
@@ -284,8 +333,9 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
             body = body.model_copy(update={"annualLoadMWh": frozen.overrides["load"]["total"]})
         if body.search:
             return start_search("btm", (body, years, sites, frozen), estimate=estimate)
-        return enqueue("btm", len(years) * len(sites), lambda progress: run_btm(body, frozen, years, sites, progress),
-                       (body, years, sites, frozen))
+        def run(progress):
+            return dict(run_btm(body, frozen, years, sites, progress), loadSources=frozen.sources)
+        return enqueue("btm", len(years) * len(sites), run, (body, years, sites, frozen))
 
     @app.post("/api/btm/runs/{run_id}/detail", status_code=202)
     def btm_detail(run_id: str, detail: BtmDetail):
@@ -298,7 +348,7 @@ def register_solar_routes(app, profile_path, lock, studies, runs, cleanup, enque
 
         def work(_progress):
             factor = frozen.pv(request.technology, detail.year)
-            load = replay_load(frozen.loads()[detail.site], detail.year, request.annualLoadMWh)
+            load = frozen.load_for(detail.site, detail.year, request.annualLoadMWh)
             return evaluate(request, size, detail.year, load, factor, detail=True)
 
         return enqueue("detail", 1, work)

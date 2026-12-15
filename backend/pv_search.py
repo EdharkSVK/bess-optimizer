@@ -4,7 +4,7 @@ from math import ceil
 from statistics import median
 
 from .btm import Size, battery_capital, continuous_size, evaluate
-from .economics import annuity, battery_opex, project_returns
+from .economics import recommendation, annuity, battery_opex, project_returns
 from .engine import CalculationError
 from .profiles import replay_load
 from .reference import digest, model_hash
@@ -51,10 +51,14 @@ def price_projects(data, costs, budget):
             frontier.append(r["id"])
             value = r["net"]
     same = data["terms"] == digest([costs.model_dump(), budget])
-    target = data.get("targetPercent",95)*best["net"]/100
-    lean = min((r for r in ordered if r["net"] >= target-1e-6),key=lambda r:r["projectCapex"])
-    return dict(data, cells=cells, lean=lean["id"], proven=same and data.get("peakVerified",False),
-                targetProven=same and data.get("targetVerified",False), top=[r["id"] for r in ordered[:5]], winner=best["id"],
+    decision = recommendation(cells, "Annual net savings", "Grid only", data.get("targetPercent", 95),
+                              project=True, budget=budget, maximum=data.get("maximum"),
+                              durations=data.get("durations", ()), roof=data.get("pv"),
+                              relative=data.get("relative",False), proven=data.get("peakVerified",False),
+                              target_proven=data.get("targetVerified",False), repriced=not same)
+    return dict(data, cells=cells, recommendation=decision, lean=decision["efficientId"] or 0,
+                proven=decision["peakMethod"]=="continuous",
+                targetProven=decision["efficientMethod"]=="continuous", top=[r["id"] for r in ordered[:5]], winner=best["id"],
                 solarBest=solar["id"], stagedBest=staged["id"], frontier=frontier, untested=0,
                 repriced=not same)
 
@@ -88,16 +92,17 @@ def prepare_projects(context, cache, cancel):
         for year in years:
             factor = profiles.pv(req.technology, year)
             for site in sites:
-                load = replay_load(loads[site], year, req.annualLoadMWh)
+                load = profiles.load_for(site, year, req.annualLoadMWh) if getattr(profiles, "sources", None) else replay_load(loads[site], year, req.annualLoadMWh)
                 key = (params, year, sha256(factor.tobytes()).digest(), sha256(load.tobytes()).digest())
                 units.append((key, year, load, factor))
         zeros = [(0.,0.,0.,0.,0.,req.annualLoadMWh,0.,0.,0.,float(load.max())) for _,_,load,_ in units]
         traces = {0:zeros}
         cells = [dict(id=0,pv=0.,mw=0.,mwh=0.,hours=0.,tested=True,operating=0.,increment=0.,
                       wear=0.,discharge=0.,curtail=0.)]
-        data = dict(targetPercent=q.targetPercent,pv=plan.limit, pvPlan=plan.model_dump(), basis="site", period=1., annualYears=1,
+        data = dict(maximum=q.limit, durations=q.durations, relative=q.unit=="%",
+                    targetPercent=q.targetPercent,pv=plan.limit, pvPlan=plan.model_dump(), basis="site", period=1., annualYears=1,
                     terms=digest([costs.model_dump(), q.budget]), cells=cells,
-                    reference=dict(version="1.11.0", model=model_hash(), policy="hourly-annual",
+                    reference=dict(version="1.12.3", model=model_hash(), policy="hourly-annual",
                                    physicalInputs=digest([repr(key) for key,*_ in units])))
         raw = req.model_copy(update={"costs":None})
         done = hits = 0

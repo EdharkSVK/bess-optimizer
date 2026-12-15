@@ -14,9 +14,9 @@ from scipy.optimize import linprog
 from scipy.sparse import coo_matrix, diags, eye, hstack, vstack
 
 from .domain import Battery
-from .economics import annuity, battery_investment, battery_opex
+from .economics import annuity, battery_investment, battery_opex, recommendation
 from .engine import CalculationError
-from .profiles import HOUR, replay_load, year_start
+from .profiles import HOUR, year_start
 
 
 class Inputs(BaseModel):
@@ -292,7 +292,6 @@ def earnings_summary(curves, scenarios, years):
 
 
 def run_btm(request, catalog, years, sites, progress):
-    profiles = catalog.loads()
     candidates = candidate_sizes(request)
     results = [dict(label=label, size=size.model_dump() if size else None, scenarios=[]) for label, size in candidates]
     profiles_by_candidate = [
@@ -304,7 +303,7 @@ def run_btm(request, catalog, years, sites, progress):
     for year in years:
         factor = catalog.pv(request.technology, year)
         for site in sites:
-            load = replay_load(profiles[site], year, request.annualLoadMWh)
+            load = catalog.load_for(site, year, request.annualLoadMWh)
             for index, (_, size) in enumerate(candidates):
                 metrics = evaluate(request, size, year, load, factor, average_day=profiles_by_candidate[index],
                                    earnings_curves=earnings_by_candidate[index])
@@ -320,9 +319,24 @@ def run_btm(request, catalog, years, sites, progress):
             for hour in range(24)
         ]
         result["earnings"] = earnings_summary(curves, scenarios, years)
-    ranking = sorted(range(len(results)), key=lambda i: (-results[i]["summary"]["netSavings"]["median"],
-                     results[i]["summary"]["annualizedCapex"]["mean"], i))
-    return {"candidates": results, "ranking": ranking, "scenarioCount": len(years) * len(sites),
+    cells = []
+    for i, (_, size) in enumerate(candidates):
+        pv = size.pvMWp if size else 0
+        power = size.batteryMW if size else 0
+        energy = size.batteryMWh if size else 0
+        capex = 0.
+        if size and request.costs:
+            capex = battery_capital(power, energy, request.costs)
+            if not request.costs.existingPV:
+                capex += pv * request.costs.pvCapexPerMWp
+        cells.append(dict(id=i, tested=True, eligible=True, pv=pv, mw=power, mwh=energy,
+                          projectCapex=capex, net=results[i]["summary"]["netSavings"]["median"]))
+    ranking = [c["id"] for c in sorted(cells, key=lambda c: (-c["net"], c["projectCapex"],
+                                                          c["pv"], c["mw"], c["mwh"], c["id"]))]
+    decision = (recommendation(cells, "Median annual net savings", "Grid only", project=True)
+                if request.costs and request.mode == "sizing" else None)
+    return {"candidates": results, "ranking": ranking, "recommendation": decision,
+            "scenarioCount": len(years) * len(sites),
             "years": list(years), "sites": list(sites), "costsIncluded": request.costs is not None,
             "setup": request.model_dump(exclude={"sizes", "years", "sites", "battery"}),
             "battery": request.battery.model_dump(exclude={"maxPowerMW", "capacityMWh"})}

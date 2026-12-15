@@ -11,8 +11,10 @@ import BtmEarningsChart from './BtmEarningsChart';
 import Papa from 'papaparse';
 import {download} from '../lib/exports';
 
+import {resultTab,solarTabs} from '../lib/solarLabels';
+import {siteDays} from '../lib/solarDays';
+
 const panel='size-panel';
-const tabs=['Overview','Consumption','Sizing','Investment','Dispatch','Scenarios'];
 const energyViews = [
   ['average', 'All-scenario average'], ['range', 'Selected interval'], ['day', 'Exact day'],
 ] as const;
@@ -49,10 +51,10 @@ function averageByHour(rows: BtmDetail['rows']): BtmEnergyFlows[] {
 export default function BehindMeter({result,snapshot,setSelection}:{result:BtmResult;snapshot:SolarSnapshot;setSelection:(v:SolarView)=>void}){
   const mode=snapshot.settings.mode;
   const saved=snapshot.view;
-  const [tab,open]=useState(tabs.find(t=>t===saved?.tab)??'Overview');
-  const bestProjectIndex = result.ranking.find(index => result.candidates[index].size !== null);
+  const [tab,open]=useState(resultTab(saved?.tab));
+  const decision=result.recommendation;
   // The manual study lists benchmarks first and the user's configuration last.
-  const initialCandidate = mode === 'manual' ? result.candidates.length - 1 : bestProjectIndex ?? result.ranking[0];
+  const initialCandidate = mode === 'manual' ? result.candidates.length - 1 : result.ranking[0];
   const [candidate, setCandidate] = useState(saved?.candidate!=null&&result.candidates[saved.candidate]?saved.candidate:initialCandidate);
   const [year, setYear] = useState(result.years.find(y=>y===saved?.year)??result.years.at(-1)!);
   const [site, setSite] = useState(result.sites.find(s=>s===saved?.site)??result.sites[0]);
@@ -61,22 +63,19 @@ export default function BehindMeter({result,snapshot,setSelection}:{result:BtmRe
   const [date, setDate] = useState(saved?.day??'');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const detail=useSolarDetail<BtmDetail>(snapshot,(tab==='Consumption'||tab==='Dispatch'&&view!=='average')&&{candidate,year,site});
+  const detail=useSolarDetail<BtmDetail>(snapshot,(tab==='Energy & Markets'||tab==='Dispatch'&&view!=='average')&&{candidate,year,site});
   const dispatch=detail.result?.rows;
   const firstDate = `${year}-01-01`;
-  const lastDate = `${year}-12-31`;
-  const days=useMemo(()=>{
-    const list=[];
-    for(let i=0;dispatch&&i<dispatch.length;i+=24){
-      const block=dispatch.slice(i,i+24);
-      list.push({date:block[0].datetime.slice(0,10),peak:Math.max(...block.map(r=>+r.importMW)),
-        discharge:block.reduce((sum,r)=>sum+r.batteryToLoadMW,0),solar:block.reduce((sum,r)=>sum+Number(r.curtailMW),0)});
-    }
-    return list.sort((a,b)=>a.discharge-b.discharge);
-  },[dispatch]);
+  const local=view==='day'&&!snapshot.legacyReplay;
+  const lastDate = local?`${year+1}-01-01`:`${year}-12-31`;
+  const days=useMemo(()=>siteDays(dispatch??[],result.setup.importTariff,result.setup.exportTariff,
+      result.setup.exportLimitMW??Infinity,!local).map(d=>({
+        date:d.datetime,peak:+d.peak,discharge:+d.discharge,solar:+d.curtailMW,offset:+d.offset,hours:+d.hours
+      })).sort((a,b)=>a.discharge-b.discharge),[dispatch,local,result.setup]);
   const median=days[Math.floor(days.length/2)]?.date;
   const day = date >= firstDate && date <= lastDate ? date : median??year+'-06-21';
   useEffect(()=>setSelection({tab,year,site,candidate,day:date||median}),[setSelection,tab,year,site,candidate,date,median]);
+  const selectedDay=days.find(d=>d.date===day);
   const periodStart = view === 'day' ? day : from >= firstDate && from <= lastDate ? from : firstDate;
   const periodEnd = view === 'day' ? day : to >= firstDate && to <= lastDate ? to : lastDate;
   const validPeriod = periodStart <= periodEnd;
@@ -84,21 +83,11 @@ export default function BehindMeter({result,snapshot,setSelection}:{result:BtmRe
   const [monthStart, monthEnd] = monthBounds(year, intervalMonth);
   const preset = periodStart === firstDate && periodEnd === lastDate ? 'full'
     : periodStart === monthStart && periodEnd === monthEnd ? intervalMonth : 'custom';
-  const selectedFlows = useMemo(() => {
-    if (view === 'average' || !dispatch || !validPeriod) return undefined;
-    const rows = dispatch.filter(row => {
-      const utcDay = row.datetime.slice(0, 10);
-      return utcDay >= periodStart && utcDay <= periodEnd;
-    });
-    return view === 'day' ? rows : averageByHour(rows);
-  }, [view, dispatch, validPeriod, periodStart, periodEnd]);
-  const flows = view === 'average' ? result.candidates[candidate].averageDay : selectedFlows;
+  const flows=result.candidates[candidate].averageDay;
   const energyProfile = view === 'average'
     ? `All-scenario average · ${result.scenarioCount} ${result.scenarioCount === 1 ? 'scenario' : 'scenarios'} · full years`
-    : view === 'day' ? `${site} · ${day} UTC` : `${site} · ${periodStart} to ${periodEnd} UTC · average by hour`;
-  const energyFilename = view === 'average' ? 'btm-energy-all-scenarios.csv'
-    : `btm-energy-${view === 'day' ? day : `${periodStart}-to-${periodEnd}`}.csv`;
-  const recommendation = result.candidates[result.ranking[0]];
+    : view === 'day' ? `${site} · ${day} ${local?'Prague':'UTC'}` : `${site} · ${periodStart} to ${periodEnd} UTC · average by hour`;
+  const energyFilename='btm-energy-all-scenarios.csv';
 
   const annualColumns: BtmMetric[] = ['baselineBill', 'importCost', 'exportReceipts', 'wear',
     ...(result.costsIncluded ? ['annualizedCapex', 'fixedOpex'] as const : []),
@@ -128,7 +117,22 @@ export default function BehindMeter({result,snapshot,setSelection}:{result:BtmRe
   const fraction=(a:number,b:number)=>b?number(100*a/b,1)+'%':'—';
   const selfSufficiency=fraction(annualLoadMWh-row.importedMWh,annualLoadMWh);
   const selfUse=fraction(row.directMWh+row.pvChargeMWh,row.pvMWh);
-  const scope=site+' · '+year;
+  const siteName=(key:string)=>result.loadSources?.[key]?.label??key;
+  const scope=siteName(site)+' · '+year;
+  const selection=mode==='sizing'&&!decision?<p className="notice">Highest median net savings in this saved comparison · {result.candidates[result.ranking[0]].label}</p>:decision&&costs&&<section className="size-panel space-y-3">
+    <h2>{decision.objective} vs grid only</h2>
+    <p className="sub">Best tested · {result.candidates.length-1} manual {result.candidates.length===2?'configuration':'configurations'} across {result.scenarioCount} site-year {result.scenarioCount===1?'pair':'pairs'}</p>
+    {decision.peakId==null?<p className="decision-note">Keep grid only. No tested configuration improves net savings.</p>:
+      <div className="decision-options">{[decision.peakId,decision.efficientId].map((id,i)=>{
+        if(id==null)return null;
+        const item=result.candidates[id],s=item.size!;
+        return <button key={i} aria-pressed={candidate===id} onClick={()=>setCandidate(id)}>
+          <b>{i?'Lowest CAPEX retaining 95%':'Maximum net value'} · {item.label}</b>
+          <strong>{number(s.pvMWp,4)} MWp · {s.batteryMW?number(s.batteryMW,4)+' MW / '+number(s.batteryMWh,4)+' MWh':'PV only'}</strong>
+          <span>{money(projectCapital(costs,s.pvMWp,s.batteryMW,s.batteryMWh))} upfront · {money(item.summary.netSavings.median)} per year</span>
+        </button>;
+      })}</div>}
+  </section>;
   const comparison=<section className="size-panel space-y-3">
     <div className="row-line"><h2>System comparison</h2><span className="sub">{scope} · {costs?'After project costs':'Before project costs'}</span></div>
     <div className="overflow-auto"><table className="case-table"><thead><tr>
@@ -145,16 +149,17 @@ export default function BehindMeter({result,snapshot,setSelection}:{result:BtmRe
     <p className="sub">Battery benefit compares annual savings with PV alone at the same installed MWp. Net bill includes export receipts.</p>
   </section>;
   return <div className="space-y-4">
-    <ResultsBar tabs={tabs} active={tab} open={open}>
+    <ResultsBar tabs={solarTabs} active={tab} open={open}>
       <label>Configuration <select disabled={detail.busy} value={candidate} onChange={e=>setCandidate(+e.target.value)}>
         {result.candidates.map((c,i)=><option key={i} value={i}>{c.label}</option>)}</select></label>
       <label>Weather year <select disabled={detail.busy} value={year} onChange={e=>{setYear(+e.target.value);setFrom('');setTo('');setDate('');}}>
         {result.years.map(y=><option key={y}>{y}</option>)}</select></label>
       <label>Consumption <select disabled={detail.busy} value={site} onChange={e=>setSite(e.target.value)}>
-        {result.sites.map(k=><option key={k}>{k}</option>)}</select></label>
+        {result.sites.map(k=><option key={k} value={k}>{siteName(k)}</option>)}</select></label>
       <button className="text-action ml-auto" onClick={()=>download('btm-scenarios.csv',Papa.unparse(current.scenarios))}>Export scenarios CSV</button>
     </ResultsBar>
     {tab==='Overview'&&<>
+      {selection}
       <section className="recommendation"><div><span>{current.label} · {scope}</span>
         <strong>{project?project.pvMWp+' MWp · '+project.batteryMW+' MW / '+project.batteryMWh+' MWh':'Grid only'}</strong>
         <small>{number(annualLoadMWh)} MWh/year · Import {importTariff} €/MWh · Export {exportTariff} €/MWh</small></div>
@@ -168,10 +173,10 @@ export default function BehindMeter({result,snapshot,setSelection}:{result:BtmRe
         ['Avoided imports',row.baselineBill-row.importCost],['Export receipts',row.exportReceipts],['Battery wear',-row.wear],
         ...(costs?[['OPEX',-row.fixedOpex],['Capital recovery',-row.annualizedCapex]] as CashStep[]:[])]}/>
       {comparison}
-      <p className="sub">{snapshot.profiles.pv?.filename??'Czech PV · '+result.setup.technology} · {snapshot.profiles.load?.filename??'German industrial examples'} · {result.scenarioCount} {result.scenarioCount===1?'scenario':'scenarios'}</p>
+      <p className="sub">{snapshot.profiles.pv?.filename??'Czech PV · '+result.setup.technology} · {siteName(site)} · {result.scenarioCount} {result.scenarioCount===1?'scenario':'scenarios'}</p>
       <BtmEarningsChart earnings={current.earnings} annualMedian={current.summary.netSavings.median} label={current.label+' · All scenarios'}/>
     </>}
-    {tab==='Consumption'&&<>
+    {tab==='Energy & Markets'&&<>
       <Metrics items={[[ 'Annual load',number(annualLoadMWh)+' MWh'],['Self-consumption',selfUse],['Self-sufficiency',selfSufficiency],
         ['Peak import',number(row.peakImportMW)+' MW'],['Grid imports',number(row.importedMWh)+' MWh'],['Grid exports',number(row.exportedMWh)+' MWh'],
         ['Peak export',number(row.peakExportMW)+' MW'],['Curtailed PV',number(row.curtailedMWh)+' MWh']]}/>
@@ -182,7 +187,7 @@ export default function BehindMeter({result,snapshot,setSelection}:{result:BtmRe
     </>}
     {tab==='Investment'&&(project?<Financing costs={costs} pv={project.pvMWp} mw={project.batteryMW} mwh={project.batteryMWh}
       label={scope} annual capital={row.annualizedCapex} opex={row.fixedOpex} net={row.netSavings}/>:<p className="notice">Grid only has no investment. Choose a project above.</p>)}
-    {tab==='Scenarios'&&<section className="size-panel space-y-4">
+    {tab==='Energy & Markets'&&<details className="size-panel" open={saved?.tab==='Scenarios'}><summary>Scenario details</summary><section className="size-panel space-y-4">
       <h2>{current.label} · {result.scenarioCount} {result.scenarioCount===1?'scenario':'scenarios'}</h2>
       <div>
         <label className="text-sm text-slate-300">Inspect metric<select className={field} value={metric}
@@ -197,9 +202,9 @@ export default function BehindMeter({result,snapshot,setSelection}:{result:BtmRe
         <thead><tr><th>Weather</th><th>Consumption</th><th>{btmMetrics[metric]}</th><th>Annual savings</th></tr></thead>
         <tbody>{current.scenarios.map(r=><tr key={r.year+r.site}><th>
           <button className="text-action" disabled={detail.busy} onClick={()=>{setYear(r.year);setSite(r.site);open('Overview');}}>{r.year}</button></th>
-          <td>{r.site}</td><td>{format(metric,r[metric])}</td><td>{money(r.netSavings)}</td></tr>)}</tbody>
+          <td>{siteName(r.site)}</td><td>{format(metric,r[metric])}</td><td>{money(r.netSavings)}</td></tr>)}</tbody>
       </table></div>
-    </section>}
+    </section></details>}
     {tab==='Dispatch'&&<>
     <section id="btm-dispatch" className={`${panel} scroll-mt-16 space-y-4 lg:scroll-mt-4`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -221,7 +226,7 @@ export default function BehindMeter({result,snapshot,setSelection}:{result:BtmRe
           </select>
         </label>}
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto] sm:items-end">
-          {view === 'day' ? <label className="text-sm text-slate-300">Date (UTC)<input className={field} type="date" min={firstDate} max={lastDate}
+          {view === 'day' ? <label className="text-sm text-slate-300">Date ({local?'Prague':'UTC'})<input className={field} type="date" min={firstDate} max={lastDate}
             value={day} onChange={e => setDate(e.target.value)} /></label> : <>
             <label className="text-sm text-slate-300">From (UTC)<input className={field} type="date" min={firstDate} max={periodEnd}
               value={periodStart} onChange={e => setFrom(e.target.value)} /></label>
@@ -247,17 +252,17 @@ export default function BehindMeter({result,snapshot,setSelection}:{result:BtmRe
       {view==='average' && flows && flows.length > 0 && <BtmEnergyChart flows={flows} filename={energyFilename}
         profile={`${result.candidates[candidate].label} · ${energyProfile}`} hourlyBars />}
     </section>
-      {view!=='average'&&dispatch&&validPeriod&&<DispatchPlots
-        rows={view==='day'?dispatch.filter(r=>r.datetime.startsWith(day)):Array.from({length:24},(_,i)=>{
+      {local&&selectedDay&&(day===firstDate||day===lastDate)&&<p className="notice">Partial local day at the boundary of the UTC study year.</p>}
+      {view!=='average'&&dispatch&&validPeriod&&(view!=='day'||selectedDay)&&<DispatchPlots local={local}
+        rows={view==='day'?dispatch.slice(selectedDay!.offset,selectedDay!.offset+selectedDay!.hours):Array.from({length:24},(_,i)=>{
           const rows=dispatch.filter(r=>r.datetime.slice(0,10)>=periodStart&&r.datetime.slice(0,10)<=periodEnd&&Number(r.datetime.slice(11,13))===i);
           const mean=(key:string)=>rows.reduce((v,r)=>v+Number(r[key]),0)/rows.length;
           return {datetime:'2000-01-01T'+String(i).padStart(2,'0')+':00:00',...Object.fromEntries(Object.keys(rows[0]).filter(k=>k!=='datetime').map(k=>[k,mean(k)]))};
-        })} filename="btm-dispatch.csv" clock={view==='day'?day+' UTC':'Average by hour · UTC'}/>}
+        })} filename="btm-dispatch.csv" clock={view==='day'?day+(local?' Prague':' UTC'):'Average by hour · UTC'}/>}
       {dispatch&&view!=='average'&&<button className="outline-action" onClick={()=>download('btm-annual-dispatch.csv',Papa.unparse(dispatch))}>Export full-year dispatch</button>}
     </>}
     {tab==='Sizing'&&<>
-    {mode==='sizing'&&<section className="recommendation"><div><span>Highest median savings</span><strong>{recommendation.label}</strong></div>
-      <div><span>Annual net savings</span><strong>{money(recommendation.summary.netSavings.median)}</strong></div></section>}
+    {selection}
     {comparison}
     <section id="btm-annual-details" className={`${panel} scroll-mt-16 space-y-3 lg:scroll-mt-4`}>
       <h3 className="text-lg font-semibold">Annual details</h3>

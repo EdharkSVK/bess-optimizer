@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .profiles import HOUR, year_hours, year_start, utc_timestamp
+from .profiles import replay_load, HOUR, year_hours, year_start, utc_timestamp
 
 
 def summary(values, minutes):
@@ -70,7 +70,9 @@ def parse_profile(raw, kind, filename):
 
 class StudyProfiles:
     """Freeze the actual inputs used for both the original run and later dispatch."""
-    def __init__(self, pv, loads, overrides):
+    def __init__(self, pv, loads, overrides, sources=None):
+        self.sources = sources or {}
+        self._mapped = {}
         self.solar = pv
         self.consumption = loads
         self.overrides = overrides
@@ -100,13 +102,22 @@ class StudyProfiles:
         return {key: data.reshape(-1, 4).mean(axis=1) if len(data) > 8784 else data
                 for key, data in self.consumption.items()}
 
+    def load_for(self, site, year, annual):
+        key = site, year, annual
+        if key not in self._mapped:
+            values = self.loads()[site]
+            mapped = replay_load(values, year, annual, self.sources.get(site))
+            mapped.flags.writeable = False
+            self._mapped[key] = mapped
+        return self._mapped[key]
+
     def pack(self):
         def encode(values):
             return [None if np.isnan(v) else float(v) for v in values]
         return dict(pv={k: encode(v) for k,v in self.solar.items()},
-                    loads={k: v.tolist() for k,v in self.consumption.items()}, overrides=self.overrides)
+                    loads={k: v.tolist() for k,v in self.consumption.items()}, overrides=self.overrides, sources=self.sources)
 
     @classmethod
     def unpack(cls, data):
         return cls({int(k): np.asarray(v, dtype=float) for k,v in data["pv"].items()},
-                   {k: np.asarray(v) for k,v in data["loads"].items()}, data["overrides"])
+                   {k: np.asarray(v) for k,v in data["loads"].items()}, data["overrides"], data.get("sources"))

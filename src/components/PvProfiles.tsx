@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import {LoadPreview} from './LoadPreview';
 import { Download, Sun } from 'lucide-react';
 import { getProfile, profileUrl } from '../lib/solar';
 import type { Catalog, PvProfile, Technology } from '../lib/solar';
@@ -13,6 +14,8 @@ export default function PvProfiles({ catalog }: { catalog: Catalog }) {
   const [selection, setSelection] = useState<number>();
   const [profile, setProfile] = useState<PvProfile>();
   const [error, setError] = useState('');
+  const [load,pick]=useState('');
+  const presets=catalog.presets?.filter(p=>p.available)??[];
   const [day, setDay] = useState('');
   const year = selection ?? catalog.years.at(-1);
   useEffect(() => {
@@ -74,6 +77,13 @@ export default function PvProfiles({ catalog }: { catalog: Catalog }) {
           <FlowChart rows={rows} series={solarSeries} unit="MW/MWp" />
         </> : !error && <p role="status" className="text-sm text-slate-400">Loading hourly capacity factors…</p>}
       </section>}
+    {year&&presets.length>0&&<div className="solar-space space-y-3">
+      <h2>Built-in consumption · BtM</h2>
+      <p className="sub">German manufacturing sites · French sector profiles · Czech residential coefficients. Preview uses the weather year selected above and 1,000 MWh annually.</p>
+      <label>Consumption profile <select value={load||presets[0].id} onChange={e=>pick(e.target.value)}>
+        {presets.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}</select></label>
+      <LoadPreview year={year} site={load||presets[0].id} annual={1000} power={0} profiles={{}}/>
+    </div>}
     <p className="text-sm text-slate-400">National hourly profiles represent Czech weather across the country. Source <a className="text-sky-300 underline" href={catalog.pvSource.url} target="_blank" rel="noreferrer">{catalog.pvSource.name}</a> · {catalog.pvSource.license}.</p>
   </div>;
 }

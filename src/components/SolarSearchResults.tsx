@@ -1,3 +1,5 @@
+import {SolarDecision,DecisionCash} from './SolarDecision';
+import {ProfileOrigin} from './LoadPreview';
 import {useEffect,useRef,useState} from 'react';
 import Papa from 'papaparse';
 import {SolarOperations} from './SolarOperations';
@@ -13,7 +15,7 @@ import {SizeCurve} from './SizeCurve';
 import {BudgetFrontier} from './AutoSizing';
 import {ResultsBar,Metrics} from './SolarResults';
 import {BudgetField,ProjectFields} from './SolarSizingSetup';
-import {size} from '../lib/solarLabels';
+import {size,resultTab,solarTabs} from '../lib/solarLabels';
 import {DesignTable,Permissions,Projects} from './SolarAlternatives';
 
 const fmt=(n:number)=>number(n,5);
@@ -23,7 +25,7 @@ const amount=(n:number)=>Math.abs(n)<100?euro(n):money(n);
 
 function saveGrid(data:SolarRanking,terms:Pricing,selected:number,fee?:number|null){
   download('solar-battery-sizing.csv',Papa.unparse(data.cells.map(c=>({
-    commercial_block:c.package??false,peak_verified:data.proven??false,target_verified:data.targetProven??false,minimum_capital:c.id===data.lean,target_percent:data.targetPercent,pv_mwp:c.pv??data.pv,policy:c.policy,import_fee_eur_per_mwh:c.policy==="pv_grid"?fee:0,grid_access_eur:c.gridConnection,grid_charge_mwh:c.gridCharge,pv_charge_mwh:c.pvCharge,power_mw:c.mw,energy_mwh:c.mwh,duration_h:c.hours,mw_per_mwp:c.pv===0?0:c.mw/(c.pv??data.pv),mwh_per_mwp:c.pv===0?0:c.mwh/(c.pv??data.pv),
+    objective:data.recommendation?.objective,baseline:data.recommendation?.baseline,commercial_block:c.package??false,peak_verified:data.proven??false,target_verified:data.targetProven??false,minimum_capital:data.cells[data.winner].net!>0&&c.id===data.lean,target_percent:data.targetPercent,pv_mwp:c.pv??data.pv,policy:c.policy,import_fee_eur_per_mwh:c.policy==="pv_grid"?fee:0,grid_access_eur:c.gridConnection,grid_charge_mwh:c.gridCharge,pv_charge_mwh:c.pvCharge,power_mw:c.mw,energy_mwh:c.mwh,duration_h:c.hours,mw_per_mwp:c.pv===0?0:c.mw/(c.pv??data.pv),mwh_per_mwp:c.pv===0?0:c.mwh/(c.pv??data.pv),
     basis:data.basis,period_years:data.period,annual_years:data.annualYears,selected:c.id===selected,recommended:c.id===data.winner,
     tested:c.tested,within_budget:c.eligible,budget_eur:terms.budget,bess_capex_eur:c.capex,project_capex_eur:c.projectCapex,
     project_after_wear_eur:c.operating,added_after_wear_eur:c.increment,cost_scope:data.pvPlan?"project":"battery",opex_eur:c.opex,capital_recovery_eur:c.capitalCharge,
@@ -96,8 +98,7 @@ export default function SolarSearchResults({snapshot,result,apply,adoptDesign,re
 
   const btm=data.basis==='site';
   const project=!!data.pvPlan;
-  const tabs=['Overview',btm?'Consumption':'Markets','Sizing','Investment','Dispatch','Scenarios'];
-  const tab=view.tab&&tabs.includes(view.tab)?view.tab:'Overview';
+  const tab=resultTab(view.tab);
   const update=(patch:SolarView)=>setView({...view,...patch});
   const open=(tab:string)=>update({tab});
   const years=result.years.map(y=>typeof y==='number'?y:y.year);
@@ -127,25 +128,26 @@ export default function SolarSearchResults({snapshot,result,apply,adoptDesign,re
   const charge=project?row.operating!-row.projectNet!:row.increment!-row.net!;
   const q=setup.search!;
   const options={data,row,select};
-  const efficient=data.lean!=null?cells[data.lean]:undefined;
+  const energy=tab==='Energy & Markets';
+  const source=site?result.loadSources?.[site]:undefined;
+  const chart={cells,project,select,row,label:size,target:data.targetPercent,winnerId:data.winner,leanId:data.lean,
+    budget:pricing.budget,maximum:q.unit==='%'&&!project?q.limit*pv/100:q.limit,durations:q.durations,
+    pvLimit:data.pvPlan?.limit,relative:project&&q.unit==='%'};
   return <div className="space-y-4">
-    <ResultsBar tabs={tabs} active={tab} open={open}>
+    <ResultsBar tabs={solarTabs} active={tab} open={open}>
       <label>Selected design <select value={row.id} onChange={e=>select(+e.target.value)}>
         {cells.filter(c=>c.tested).map(c=><option key={c.id} value={c.id}>{c===winner?'★ ':''}{size(c)}{!c.eligible?' · Over budget':''}</option>)}
       </select></label>
-      <label>PV year <select value={year} onChange={e=>update({year:+e.target.value,month:undefined,day:undefined})}>
-        {years.map(y=><option key={y}>{y}</option>)}</select></label>
-      {site&&<label>Site <select value={site} onChange={e=>update({site:e.target.value})}>{result.sites!.map(s=><option key={s}>{s}</option>)}</select></label>}
-      {!project&&<b>{fmt(pv)} MWp</b>}
+      {years.length>1&&<label>PV year <select value={year} onChange={e=>update({year:+e.target.value,month:undefined,day:undefined})}>
+        {years.map(y=><option key={y}>{y}</option>)}</select></label>}
+      {site&&result.sites!.length>1&&<label>Site <select value={site} onChange={e=>update({site:e.target.value})}>{result.sites!.map(s=><option key={s} value={s}>{result.loadSources?.[s]?.label??s}</option>)}</select></label>}
+      <span className="sub">{source?.label??site??(fmt(pv)+' MWp')} · {year}</span>
       {row!==winner&&<button className="text-action" onClick={()=>select(winner.id)}>Show recommended</button>}
     </ResultsBar>
-    <div className="row-line" ref={panel}>
-      <b>{row===winner?'★ Recommended':'Selected'} · {size(row)}{!row.eligible&&' · Over budget'}</b>
-      <div className="mode-buttons">
-        <button className="outline-action" aria-pressed={pins.includes(row.id)} disabled={pins.length>=5&&!pins.includes(row.id)}
-          onClick={()=>pin(pins.includes(row.id)?pins.filter(i=>i!==row.id):[...pins,row.id])}>{pins.includes(row.id)?'Unpin':'Pin to compare'}</button>
-        {tab!=='Dispatch'&&<button className="primary-action" onClick={()=>open('Dispatch')}>Inspect dispatch</button>}
-      </div>
+    <div ref={panel} className="selected-tools">
+      <b>{row===winner?'Recommended':'Selected'} · {money(project?row.projectCapex:row.capex)} CAPEX · {amount(row.net!)} net{!row.eligible&&' · Over budget'}</b>
+      <button className="text-action" aria-pressed={pins.includes(row.id)} disabled={pins.length>=5&&!pins.includes(row.id)}
+        onClick={()=>pin(pins.includes(row.id)?pins.filter(i=>i!==row.id):[...pins,row.id])}>{pins.includes(row.id)?'Unpin':'Pin to compare'}</button>
     </div>
     {!btm&&setup.charging!=='pv'&&setup.importFee==null&&<p className="notice">Grid import fees unknown and excluded.</p>}
     {!data.annualYears&&<p className="notice">Partial coverage. Costs are prorated to modelled days. Annual returns require at least 99% coverage.</p>}
@@ -154,29 +156,25 @@ export default function SolarSearchResults({snapshot,result,apply,adoptDesign,re
     {changed&&<p role="status" className="notice">{live?'Cost preview active. Save copy uses the previous costs until you apply the preview.':
       !valid?'Complete valid cost inputs. Showing the saved calculation.':error||'Updating prices…'}</p>}
 
-    {['Overview','Sizing','Investment'].includes(tab)&&<>
-      <section className="recommendation">
-        <div><span>{data.proven?'Continuous optimum · replay verified':'Best tested option'}</span><strong>{size(winner)}</strong><small>{basis}</small></div>
-        <div><span>{project?'Net vs grid only':'Additional net vs PV only'}</span><strong>{amount(winner.net!)}</strong><small>{btm?'Per year':'Modelled period'}</small></div>
-        <div><span>{project?'Project':'Battery'} CAPEX</span><strong>{money(project?winner.projectCapex:winner.capex)}</strong>
-          <small>{cells.filter(c=>c.tested).length} designs tested</small></div>
-        {tab!=='Sizing'&&<button className="outline-action" onClick={()=>open('Sizing')}>Compare sizes</button>}
-      </section>
-      {(row!==winner||!project)&&<Metrics items={[['Selected · project CAPEX',money(row.projectCapex)],['Battery CAPEX',money(row.capex)],
-        ['Battery net vs same PV',amount(row.batteryNet??row.net!)],['Full project net',amount(row.projectNet!)]]}/> }
-      <p className="sub">{basis} · {costs.existingPV?'Existing PV · sunk CAPEX excluded':'New PV · capital recovery included'} · {data.cached} of {data.evaluations} simulations reused.</p>
+    {tab==='Overview'&&<>
+      <SolarDecision {...options} basis={basis}/>
+      <div className="solar-summary">
+        <DesignTools {...chart} mini/>
+        <DecisionCash data={data} row={row}/>
+      </div>
+      <div className="row-line">
+        <p className="sub">{costs.existingPV?'Existing PV · sunk capital excluded':'New PV · capital recovery included'} · {data.cached} of {data.evaluations} simulations reused</p>
+        <div className="mode-buttons"><button className="outline-action" onClick={()=>open('Sizing')}>Explore sizing</button>
+          <button className="primary-action" onClick={()=>open('Dispatch')}>Inspect dispatch</button></div>
+      </div>
     </>}
-    {['Overview','Sizing'].includes(tab)&&<>
-      {!project&&efficient&&winner.net!>0&&efficient.id!==winner.id&&<section className="size-panel space-y-3">
-        <h2>{data.targetProven?'Minimum CAPEX':'Lowest tested CAPEX'} · retain {data.targetPercent}% of net</h2>
-        <button className="text-action" onClick={()=>select(efficient.id)}>{size(efficient)} · {money(efficient.capex)} upfront · {euro(efficient.net!)} net</button>
-        <p>Save {money(winner.capex-efficient.capex)} upfront for {euro(winner.net!-efficient.net!)} less net.</p>
-      </section>}
-      {data.paired&&<Permissions {...options} result={result} sizing={tab==='Sizing'}/>}
-      {project&&<Projects {...options} overview={tab==='Overview'}/>}
+    {tab==='Sizing'&&<>
+      {data.paired&&<Permissions {...options} result={result} sizing/>}
+      {project&&<Projects {...options}/>}
     </>}
     {tab==='Investment'&&<>
       <section className="size-panel space-y-3"><h2>Selected investment</h2>
+        <Metrics items={[[ 'Project net',amount(row.projectNet!)],['Battery net vs same PV',amount(row.batteryNet??row.net!)],['Project CAPEX',money(row.projectCapex)],['Battery CAPEX',money(row.capex)]]}/>
         <Metrics items={[['PV investment',money(row.projectCapex-row.capex)],['Battery power',money(row.mw*costs.batteryCapexPerMW)],
           ['Battery energy',money(row.mwh*costs.batteryCapexPerMWh)],['Connection & access',money(row.mw?(costs.connection??0)+(row.gridConnection??0):0)]]}/>
         <p>{project?'Project savings vs grid only':'Battery contribution vs PV only'} after wear {euro(project?row.operating!:row.increment!)} less {euro(row.opex)} OPEX and {euro(row.capitalCharge)} capital recovery = <b>{euro(row.net!)} net</b>.</p>
@@ -199,9 +197,7 @@ export default function SolarSearchResults({snapshot,result,apply,adoptDesign,re
         <button className="outline-action" onClick={()=>saveGrid(data,pricing,row.id,setup.importFee)}>Export sizing CSV</button>
         {adoptDesign&&!changed&&activePV>0&&(btm||!!row.mw)&&<button className="outline-action" onClick={()=>adoptDesign(row)}>Use in single system</button>}
       </div>
-      <DesignTools cells={cells} project={project} select={select} row={row} label={size} target={data.targetPercent}
-        budget={pricing.budget} maximum={q.unit==='%'&&!project?q.limit*pv/100:q.limit} durations={q.durations}
-        pvLimit={data.pvPlan?.limit} relative={project&&q.unit==='%'} blocks={!!q.powerBlockKW}/>
+      <DesignTools {...chart} blocks={!!q.powerBlockKW}/>
       {!project&&!data.paired&&<>
         <SizeCurve cells={cells} select={show} solar target={data.targetPercent} seedCount={data.seedCount} verified={data.verified} proven={data.proven}/>
         <section className="size-panel space-y-3">
@@ -222,7 +218,7 @@ export default function SolarSearchResults({snapshot,result,apply,adoptDesign,re
           {row.mw>0&&<><b>{ratios(row,pv)}</b><Marginal row={row} cells={cells}/></>}
         </section>
       </>}
-      <DesignTable {...options}/>
+      <details className="size-panel"><summary>All tested designs</summary><DesignTable {...options}/></details>
     <section className="size-panel space-y-3">
       <div className="row-line"><h2>{pins.length?'Pinned sizes · '+pins.length+'/5':'Top affordable sizes'}</h2>
         {pins.length>0&&<button className="text-action" onClick={()=>pin([])}>Show top five</button>}</div>
@@ -233,13 +229,27 @@ export default function SolarSearchResults({snapshot,result,apply,adoptDesign,re
       {!project&&!data.paired&&budget>0&&<BudgetFrontier key={budget} data={data} budget={budget} select={show} solar/>}
     </>}
     {!['Sizing','Investment'].includes(tab)&&<SolarOperations snapshot={snapshot} result={result} row={row} year={year} site={site}
-      view={view} update={update} tab={tab}/>}
+      view={view} update={update} tab={energy?btm?'Consumption':'Markets':tab}/>}
+    {energy&&<details className="size-panel" open={view.tab==='Scenarios'}><summary>Scenario details</summary>
+      <SolarOperations snapshot={snapshot} result={result} row={row} year={year} site={site}
+        view={view} update={update} tab="Scenarios"/>
+    </details>}
     <details className="size-panel space-y-2"><summary>Operating assumptions</summary>
+      <p>{basis} · {project?'Annual savings vs grid only':'Incremental net vs same PV without storage'} · {data.targetPercent??95}% target</p>
+      {source&&<ProfileOrigin source={source}/>}
+      {btm?<p>{setup.annualLoadMWh} MWh · Import {setup.importTariff} €/MWh · Export {setup.exportTariff} €/MWh</p>:
+        <p>{snapshot.study?.preview.markets.join(' → ').toUpperCase()} · {setup.charging==='compare'?'Both permissions':setup.charging==='pv'?'Solar only':'Solar and grid'}</p>}
+      <p>{money(costs.batteryCapexPerMW/1000)}/kW · {money(costs.batteryCapexPerMWh/1000)}/kWh · {money(costs.connection??0)} connection · {money(costs.fixed??0)}/year fixed · {money(costs.batteryOpexPerMWhYear)}/MWh/year · {costs.batteryLifeYears} years · {number(100*costs.discountRate)}% discount rate</p>
+      <p>{costs.existingPV?'PV sunk capital excluded':money(costs.pvCapexPerMWp/1000)+'/kWp · '+costs.pvLifeYears+' years'} · {money(costs.pvOpexPerMWpYear/1000)}/kWp/year</p>
+      <button className="text-action" onClick={()=>download('study-assumptions.json',JSON.stringify({settings:{...setup,...pricing},datasets:snapshot.profiles,loadSources:result.loadSources,coverage:result.coverage,markets:snapshot.study?.preview.markets,
+        basis,recommendation:data.recommendation,selected:row,winner,efficient:winner.net!>0&&data.lean!=null?cells[data.lean]:undefined,
+        legacyReplay:snapshot.legacyReplay??false},null,2))}>Export assumptions</button>
       <p>{setup.technology} · {snapshot.profiles.pv?.filename??'Built-in PV'} · {number(setup.battery.roundtripEfficiency*100)}% efficiency · {euro(setup.battery.wearCostPerMWh)}/MWh internal wear</p>
-      <p>{btm?'Hourly UTC · solar charging · overnight carry · '+(snapshot.profiles.load?.filename??'Example consumption'):
+      <p>{btm?'Hourly UTC · solar charging · overnight carry · '+(source?.label??snapshot.profiles.load?.filename??site):
         '15 minutes · Prague delivery · empty daily boundaries · '+(setup.charging==='pv'?'PV charging only':(setup.importFee==null?'Unknown import fee':euro(setup.importFee)+'/MWh import fee')+' · '+money(setup.gridConnection??0)+' grid access CAPEX')}</p>
-      <p>Export limit {setup.exportLimitMW??'unlimited'} MW · {setup.battery.maxCyclesPerDay??'Unlimited'} cycles per day · Perfect foresight</p>
-      {!btm&&setup.charging!=='pv'&&<p>Grid import limit {setup.importLimitMW} MW. Charging permissions describe physical operation only.</p>}
+      <p>Export limit {setup.exportLimitMW==null?'unlimited':setup.exportLimitMW+' MW'} · Perfect foresight</p>
+      {data.pvPlan?.goal!=='solar'&&<p>{number(setup.battery.roundtripEfficiency*100,2)}% round-trip efficiency · {euro(setup.battery.wearCostPerMWh)}/MWh wear · {setup.battery.maxCyclesPerDay??'Unlimited'} cycles per Prague day · {btm?'Empty at both year boundaries':'Empty at both daily boundaries'}</p>}
+      {!btm&&setup.charging!=='pv'&&<p>Grid import limit {setup.importLimitMW} MW · {setup.importFee==null?'Unknown import fee':euro(setup.importFee)+'/MWh import fee'} · {money(setup.gridConnection??0)} additional grid CAPEX. Charging permissions describe physical operation only.</p>}
     </details>
     {result.coverage&&<details className="size-panel space-y-2"><summary>Coverage and exclusions</summary>
       {result.coverage.map(c=><p key={c.year}>{c.year} PV · {c.firstDate} to {c.lastDate} · {c.modelledDays}/{c.expectedDays} days · {c.excludedMarketDays} excluded for prices · {c.excludedPvDays} for PV</p>)}</details>}

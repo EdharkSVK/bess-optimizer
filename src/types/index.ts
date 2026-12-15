@@ -93,7 +93,13 @@ export interface Candidate {
   irrPercent:number|null; paybackYears:number|null
 }
 export interface RankedCell extends Candidate {id:number; tested:boolean}
-export interface Ranking {cells:RankedCell[]; top:number[]; frontier:number[]; untested:number; current:boolean; annualYears:number}
+export interface SizingRecommendation {
+  objective:string; baseline:string; boundaries:string[];
+  peakMethod:'tested'|'continuous'; efficientMethod:'tested'|'continuous';
+  peakId:number|null; efficientId:number|null; targetPercent:number;
+  limitedCoverage:boolean; repriced:boolean;
+}
+export interface Ranking {recommendation?:SizingRecommendation; cells:RankedCell[]; top:number[]; frontier:number[]; untested:number; current:boolean; annualYears:number}
 export interface SizeSearch extends SearchConfig {
   seedCount?:number; verified?:number[]; allDispatch?:boolean;
   grid:Candidate[]; tested:number; index:number; positive:boolean; annualYears:number

@@ -2,10 +2,10 @@ import {ReuseFile} from './Datasets';
 import {rememberFile} from '../lib/datasets';
 import {useEffect,useRef,useState} from 'react';
 import {Check,Download,Upload,X} from 'lucide-react';
-import {CartesianGrid,Line,LineChart,ResponsiveContainer,Tooltip,XAxis,YAxis,Legend} from 'recharts';
-import {getProfile,type Technology,type ProfileInfo,type Overrides} from '../lib/solar';
+import {SolarPlot} from './SolarDispatch';
+import {getProfile,type Technology,type ProfileInfo,type PvProfile,type PlotRow} from '../lib/solar';
 import {request} from '../lib/api';
-import {chartColors,chartTick,tip} from '../lib/format';
+import {chartColors} from '../lib/format';
 import {number} from '../lib/solarUi';
 import {download} from '../lib/exports';
 
@@ -48,45 +48,45 @@ export function ProfileRow({kind,info,source,onChange,working,required}:{
   </div>;
 }
 
-export function ProfilePreview({tech,year,site,profiles,power,annual,btm}:{
-  tech:Technology;year?:number;site?:string;profiles:Overrides;power:number;annual:number;btm:boolean
+export function ProfilePreview({tech,year,profile,power}:{
+  tech:Technology;year?:number;profile?:ProfileInfo;power:number
 }){
-  const [pv,setPV]=useState<{key:string;typical:number[];total:number}>();
-  const [load,setLoad]=useState<{key:string;typical:number[];total:number}>();
-  const [error,warn]=useState('');
+  const [pv,setPV]=useState<{key:string;value?:PvProfile;error?:string}>();
+  const [monthly,pick]=useState(false);
   const key=tech+'-'+year;
   useEffect(()=>{
+    if(profile||!year)return;
     const controller=new AbortController();
-    const pending:Promise<void>[]=[];
-    if(!profiles.pv&&year)pending.push(getProfile(tech,year,controller.signal).then(p=>{
-      const sums=Array<number>(24).fill(0);
-      p.capacityFactors.forEach((v,i)=>sums[i%24]+=v*24/p.capacityFactors.length);
-      if(!controller.signal.aborted)setPV({key,typical:sums,total:p.fullLoadHours});
-    }));
-    if(!profiles.load&&site)pending.push(request<{typical:number[];total:number}>('/api/profiles/load/'+encodeURIComponent(site),{signal:controller.signal})
-      .then(p=>{if(!controller.signal.aborted)setLoad({...p,key:site});}));
-    Promise.all(pending).then(()=>{if(!controller.signal.aborted)warn('');}).catch(e=>{if(!controller.signal.aborted)warn(e.message);});
+    void getProfile(tech,year,controller.signal).then(value=>{
+      if(!controller.signal.aborted)setPV({key,value});
+    }).catch(e=>{if(!controller.signal.aborted)setPV({key,error:e.message});});
     return ()=>controller.abort();
-  },[key,tech,year,site,profiles.pv,profiles.load]);
-  const solar=profiles.pv??(pv?.key===key?pv:undefined);
-  const usage=profiles.load??(load?.key===site?load:undefined);
-  const rows=Array.from({length:24},(_,i)=>({hour:String(i).padStart(2,'0')+':00',
-    pv:solar?.typical[i]==null?null:solar.typical[i]!*power,
-    load:usage?.typical[i]==null?null:usage.typical[i]!*(annual||usage.total)/usage.total}));
+  },[key,tech,year,profile]);
+  const builtIn=!profile&&pv?.key===key?pv.value:undefined;
+  const months=monthly&&!!builtIn;
+  const totals=Array<number>(months?12:24).fill(0);
+  if(builtIn&&year){
+    const values=builtIn.capacityFactors;
+    let offset=0;
+    for(let m=0;m<12;m++){
+      const end=offset+new Date(Date.UTC(year,m+1,0)).getUTCDate()*24;
+      for(;offset<end;offset++)totals[months?m:offset%24]+=values[offset]*(months?1:24/values.length);
+    }
+  }
+  const rows=(profile?.typical??totals).map((value,i):PlotRow=>({
+    datetime:months?String(i+1).padStart(2,'0'):String(i).padStart(2,'0')+':00',
+    ...(value!=null?{pv:value*power}:{})
+  }));
+  const total=profile?.total??builtIn?.fullLoadHours;
   return <section className="size-panel space-y-3">
-    <div className="row-line"><h2>Typical day</h2><span className="sub">UTC · MW</span></div>
-    <p className="sub">{profiles.pv?.filename??('Czech PV · '+(year??'—'))} · {number(power)} MWp
-      {btm&&' · '+(profiles.load?.filename??site??'Choose a site')}{btm&&!annual&&usage?' · Unscaled load':''}</p>
-    {error&&<p role="alert">{error}</p>}
-    <ResponsiveContainer width="100%" height={225}>
-      <LineChart data={rows} margin={{right:12,top:8}}>
-        <CartesianGrid stroke="#e1e9f1" vertical={false}/><XAxis dataKey="hour" tick={chartTick} minTickGap={20}/>
-        <YAxis tick={chartTick} width={48}/><Tooltip contentStyle={tip} formatter={v=>number(Number(v))+' MW'}/><Legend/>
-        <Line dataKey="pv" name="PV generation" stroke={chartColors.pv} strokeWidth={2.5} dot={false} isAnimationActive={false}/>
-        {btm&&<Line dataKey="load" name="Consumption" stroke={chartColors.navy} strokeWidth={2.5} dot={false} isAnimationActive={false}/>}
-      </LineChart>
-    </ResponsiveContainer>
-    <div className="row-line sub"><span>PV generation · {solar?number(solar.total*power)+' MWh':'—'}</span>
-      {btm&&<span>Consumption · {annual?number(annual)+' MWh/year':'Enter annual load'}</span>}</div>
+    <div className="row-line"><h2>PV generation</h2><span className="sub">UTC · {number(power)} MWp</span></div>
+    <p className="sub">{profile?.filename??('Czech PV · '+(year??'—'))} · {total!=null?number(total*power)+' MWh in profile':'—'}</p>
+    {total==null?<p role="status">{pv?.key===key&&pv.error||'Preparing PV profile…'}</p>:<>
+      {builtIn&&<div className="mode-buttons">{['Typical day','Monthly'].map((name,i)=>
+        <button key={name} className="size-chip" aria-pressed={months===!!i} onClick={()=>pick(!!i)}>{name}</button>)}</div>}
+      <SolarPlot data={rows} unit={months?'MWh':'MW'} height={225}
+        series={[{key:'pv',label:months?'Monthly generation':'Typical hourly output',color:chartColors.pv,kind:months?'bar':'area'}]}/>
+      <p className="sub">Profile preview before matching delivery dates and applying export limits.</p>
+    </>}
   </section>;
 }

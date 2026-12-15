@@ -269,7 +269,11 @@ def reprice_search(search, terms, days, joint):
         if row["net"] > highest:
             frontier.append(row["id"])
             highest = row["net"]
-    return dict(cells=cells, top=[r["id"] for r in ranked[:5]], frontier=frontier,
+    decision = recommendation(cells, "Net battery value", "No investment",
+                              budget=search["budget"], maximum=search.get("limitMW"),
+                              durations=search.get("durations", ()), annual=bool(periods),
+                              repriced=costs != Costs.model_validate(search["costs"]))
+    return dict(cells=cells, recommendation=decision, top=[r["id"] for r in ranked[:5]], frontier=frontier,
                 untested=sum(r["eligible"] and not r["tested"] for r in cells),
                 current=current, annualYears=periods)
 
@@ -304,3 +308,40 @@ def evaluate(result, costs, month="", zone="Study"):
     if "benchmark" in result:
         out["markets"] = priced(result["benchmark"]["series"],costs)
     return out
+
+
+def recommendation(cells, objective, baseline, target=95, *, project=False, budget=None,
+                   maximum=None, durations=(), roof=None, relative=False, proven=False,
+                   target_proven=False, repriced=False, annual=True):
+    """Compare affordable designs on one basis. Zero incremental value keeps the baseline."""
+    key = "projectCapex" if project else "capex"
+    options = [c for c in cells if c.get("tested") and c["eligible"] and c.get("net") is not None
+               and c["net"] > 0]
+
+    def size(c):
+        return c.get("pv", 0), c["mw"], c["mwh"], c["id"]
+
+    best = min(options, key=lambda c: (-c["net"], c[key], *size(c)), default=None)
+    lean = None
+    limits = []
+    if best:
+        threshold = best["net"] * (target / 100)
+        eligible = (c for c in options if c["net"] >= threshold - min(1e-6, threshold * 1e-9))
+        lean = min(eligible, key=lambda c: (c[key], -c["net"], *size(c)))
+        if roof and best.get("pv", 0) >= roof * .99999:
+            limits.append("PV site limit")
+        if budget is not None and best[key] >= budget * .99999:
+            limits.append("budget")
+        if best["mw"]:
+            if maximum and best["mw"] >= maximum * (best["pv"]/100 if relative else 1) * .99999:
+                limits.append("maximum power")
+            if len(durations) > 1:
+                if best["hours"] >= max(durations) * .99999:
+                    limits.append("longest duration")
+                if best["hours"] <= min(durations) * 1.00001:
+                    limits.append("shortest duration")
+    return dict(objective=objective, baseline=baseline, targetPercent=target,
+                peakId=best["id"] if best else None, efficientId=lean["id"] if lean else None,
+                peakMethod="continuous" if proven and not repriced else "tested",
+                efficientMethod="continuous" if target_proven and proven and not repriced else "tested",
+                boundaries=limits, repriced=repriced, limitedCoverage=not annual)

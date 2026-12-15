@@ -101,18 +101,44 @@ class ProfileCatalog:
         hourly.flags.writeable = False
         return dict(zip(sites, hourly, strict=True))
 
+    def load_input(self, key):
+        from .presets import PRESETS, VERSION, method, source_pack
+        if key in PRESETS:
+            pack = source_pack(self, key)
+            if pack is None:
+                raise ValueError(f"{key} is unavailable.")
+            label, kind, description = PRESETS[key]
+            return pack["hourly"], dict(id=key, label=label, kind=kind, description=description,
+                                        version=VERSION, method=method(key),
+                                        source={k:v for k,v in pack.items() if k != "hourly"})
+        return self.loads()[key], dict(id=key, label=key+" (2017)", kind="measured",
+                                       version=VERSION, method=method(key),
+                                       source=dict(LOAD_SOURCE, sourceYear=2017, wrappedLocalStart=True, source=LOAD_SOURCE["name"]))
+
+    def load_for(self, site, year, annual):
+        values, source = self.load_input(site)
+        return replay_load(values, year, annual, source)
+
     def metadata(self):
+        from .presets import metadata
         return {
             "years": self.years(),
-            "targetYears": [2016, 2025],
+            "targetYears": [2016, 2025], "presets": metadata(self),
             "technologies": [{"id": tech, "label": label} for tech, (_, label) in TECHNOLOGIES.items()],
             "pvSource": PV_SOURCE, "loadSource": LOAD_SOURCE,
             "loadSites": list(self.loads()) if (self.path / "load-de-2017.npz").is_file() else [],
         }
 
 
-def replay_load(hourly, year, annual_mwh):
-    """Keep each source hour, repeat Feb 28 on a leap day, then scale annual energy."""
+def replay_load(hourly, year, annual_mwh, source=None):
+    """Missing metadata denotes the positional replay used in V1.11 snapshots."""
+    if source:
+        from .presets import map_hours
+        mapped = map_hours(hourly, source, year)
+        total = mapped.sum()
+        if total <= 0 or not math.isfinite(total):
+            raise ValueError("Calendar replay has no positive consumption for this year.")
+        return mapped * (annual_mwh / total)
     extra = (31 + 28) * 24
     if year_hours(year) > len(hourly):
         hourly = np.concatenate((hourly[:extra], hourly[extra - 24:extra], hourly[extra:]))

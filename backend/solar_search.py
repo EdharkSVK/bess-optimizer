@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from .refinement import EXTRA, ROUNDS, affordable_start, finalists, propose, packages, physical_seeds
 from .reference import digest, model_hash
 from .btm import continuous_size, BtmRequest, Size, battery_capital, evaluate
-from .economics import annuity, annual_periods, battery_opex, project_returns
+from .economics import recommendation, annuity, annual_periods, battery_opex, project_returns
 from .engine import CalculationError
 from .hybrid import hybrid_day, new_solver, pv_quarters
 from .profiles import replay_load
@@ -71,11 +71,15 @@ def reprice(data, costs, budget):
         data = dict(data, proven=data["certificate"] == digest([costs.model_dump(), budget]))
     if "terms" in data:
         data = dict(data, repriced=data["terms"] != digest([costs.model_dump(),budget]))
-    winner = frontier[-1] if frontier else 0
-    target = (cells[winner].get("net") or 0.)*data.get("targetPercent",95)/100
-    lean = min((r for r in ranked if r["net"] >= target-1e-6),key=lambda r:r["capex"],default=cells[0]) if winner else cells[0]
-    return dict(data, cells=cells, lean=lean["id"], targetProven=bool(data.get("targetVerified") and not data.get("repriced")), top=[r["id"] for r in ranked[:5]], frontier=frontier,
-                winner=frontier[-1] if frontier else 0, untested=len(eligible)-len(ranked))
+    decision = recommendation(cells, "Additional net battery value", "Same PV without storage",
+                              data.get("targetPercent", 95), budget=budget, maximum=data.get("maximum"),
+                              durations=data.get("durations", ()), proven=data.get("proven", False),
+                              target_proven=data.get("targetVerified", False), annual=bool(years),
+                              repriced=data.get("repriced", False))
+    return dict(data, cells=cells, recommendation=decision, lean=decision["efficientId"] or 0,
+                targetProven=decision["efficientMethod"] == "continuous",
+                top=[r["id"] for r in ranked[:5]], frontier=frontier,
+                winner=decision["peakId"] or 0, untested=len(eligible)-len(ranked))
 
 
 def design(request, cell):
@@ -149,6 +153,7 @@ def prepare_search(context, coverage, cache, cancel, workers=None):
     first = [r for r in available if first_pass(r)]
     planned = min(len(available), len(first) + (8 if search.refine and first else 0))
     max_power = search.limit if search.unit == "MW" else data["pv"] * search.limit/100
+    data.update(maximum=max_power, durations=search.durations)
     continuous = search.adaptive and btm and count == 1
     if search.adaptive:
         planned += EXTRA + 3 + int(continuous)  # paired baseline, two finalists and optional LP proposal
@@ -195,7 +200,7 @@ def prepare_search(context, coverage, cache, cancel, workers=None):
                 check()
                 pv = profiles.pv(request.technology, year)
                 for site in scenarios:
-                    load = replay_load(loads[site], year, request.annualLoadMWh)
+                    load = profiles.load_for(site, year, request.annualLoadMWh) if getattr(profiles, "sources", None) else replay_load(loads[site], year, request.annualLoadMWh)
                     key = (common, year, request.importTariff, request.exportTariff,
                            sha256(load.tobytes()).digest(), sha256(pv.tobytes()).digest())
                     units.append((key, year, site, (load, pv)))
@@ -227,7 +232,7 @@ def prepare_search(context, coverage, cache, cancel, workers=None):
             inputs = sha256()
             for key, year, label, _ in units:
                 inputs.update(repr((key, year, label)).encode())
-            data.update(seedCount=len(cells)-1, reference=dict(version="1.11.0", model=model_hash(),
+            data.update(seedCount=len(cells)-1, reference=dict(version="1.12.3", model=model_hash(),
                         physicalInputs=inputs.hexdigest(), policy="hourly-annual" if btm else "sequential-empty-daily"))
 
         def test(cell, replay=False):

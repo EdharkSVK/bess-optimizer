@@ -105,6 +105,8 @@ export function SearchGrid({search,data,costs,change,url,power}:GridProps){
   const cells=data?.cells??[];
   const winner=data&&cells[data.top[0]];
   const picked=cells[selected??winner?.id??0];
+  const decision=data?.recommendation;
+  const efficient=decision?.efficientId!=null?cells[decision.efficientId]:undefined;
   const powers=[...new Set(cells.slice(0,search.seedCount).map(c=>c.mw))];
   const max=Math.max(1,...cells.filter(c=>c.eligible).map(c=>Math.abs(c.net??0)));
   const comparison=pinned.length?pinned:data?.top??[];
@@ -127,7 +129,16 @@ export function SearchGrid({search,data,costs,change,url,power}:GridProps){
       {!!data?.untested&&<p className="notice">{data.untested} newly affordable {data.untested===1?'size needs':'sizes need'} dispatch. Use Edit inputs to calculate them.</p>}
     </section>
     {!data||!picked?<p role="status">Updating ranking…</p>:<>
+      {decision&&<div className="row-line sub">
+        <b>Best tested · Period net vs no investment</b>
+        {winner&&efficient?<><button className="text-action" onClick={()=>show(winner.id)}>
+          Maximum net · {size(winner)} · {money(winner.capex)} upfront · {euro(winner.net!)} net</button>
+          <button className="text-action" onClick={()=>show(efficient.id)}>
+            Lowest CAPEX retaining {decision.targetPercent}% · {size(efficient)} · {money(efficient.capex)} upfront · {euro(efficient.net!)} net</button></>:
+          <span>No affordable tested design beats €0 net.</span>}
+      </div>}
       <DesignTools cells={cells} row={picked} label={size} select={show} budget={budget} maximum={search.limitMW}
+        winnerId={decision?.peakId??undefined} leanId={decision?.efficientId??undefined}
         durations={durations} blocks={!!search.powerBlockKW}/>
       <SizeCurve cells={cells} select={show} seedCount={search.seedCount} verified={search.verified}/>
       <section id="size-matrix" className="size-panel space-y-3">

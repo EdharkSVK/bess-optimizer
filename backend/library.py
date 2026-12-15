@@ -125,6 +125,7 @@ def register_library(app, lock, studies, runs, cleanup, lookup):
             frozen = StudyProfiles.unpack(doc["profiles"])
             config, result, kind = doc["request"], doc["result"], doc["kind"]
             refs = {}
+            legacyReplay = kind == "btm" and not frozen.sources
             run_id = str(uuid4())
             study = restore_prices(doc) if kind == "hybrid" else None
             with lock:
@@ -146,7 +147,7 @@ def register_library(app, lock, studies, runs, cleanup, lookup):
                 run = dict(runId=run_id, kind=kind, status="completed", result=result,
                            completed=total, total=total, error=None)
                 runs[run_id] = dict(**run, _context=context, touched=time.monotonic())
-            return dict(name=row[0], kind=kind, run=run, settings=config, profiles=refs, view=doc.get("view"),
+            return dict(name=row[0], kind=kind, run=run, settings=config, profiles=refs, legacyReplay=legacyReplay, view=doc.get("view"),
                         study=study_preview(study) if study else None)
         if doc["schema"] != 1:
             raise HTTPException(409, "Unsupported study format.")

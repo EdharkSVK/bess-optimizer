@@ -555,3 +555,26 @@ test('solar power steps, units and pre-dispatch battery budget',async()=>{
   assert.equal(previewGrid({...q,budget:0},2,costs).tests,0);
   assert.ok(previewGrid({...q,step:.1},2,costs).error);
 });
+
+test('Prague dispatch days include both clock changes and UTC year boundaries',async()=>{
+  const {siteDays}=await studyModule('solarDays');
+  const rows=Array.from({length:8784},(_,i)=>({
+    datetime:new Date(Date.UTC(2024,0,1,i)).toISOString(),loadMW:2,pvMW:4,pvToLoadMW:2,importMW:0,
+    batteryToLoadMW:0,pvChargeMW:0,exportMW:.5,curtailMW:1.5
+  }));
+  const days=siteDays(rows,175,45,.5,false);
+  assert.equal(days[0].hours,23);
+  assert.equal(days.find(d=>d.datetime==='2024-03-31').hours,23);
+  assert.equal(days.find(d=>d.datetime==='2024-10-27').hours,25);
+  assert.equal(days.at(-1).datetime,'2025-01-01');
+  assert.equal(days.at(-1).hours,1);
+  let count=0;
+  for(const d of days){
+    assert.equal(d.offset,count);
+    assert.equal(d.solarBill,d.after);
+    assert.equal(d.benefit,372.5*d.hours);
+    count+=d.hours;
+  }
+  assert.equal(count,rows.length);
+  assert.ok(siteDays(rows,175,45,.5,true).every(d=>d.hours===24));
+});

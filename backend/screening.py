@@ -12,7 +12,7 @@ from .domain import Battery, Study
 from .engine import optimize
 from .btm import BtmRequest, Inputs, Size, evaluate
 from .hybrid import utc_hours
-from .profiles import HOUR, replay_load, year_start
+from .profiles import HOUR, year_start
 
 
 class ScreenRequest(Inputs):
@@ -34,10 +34,12 @@ def point(label, amount):
 
 def btm_screen(q, catalog, progress):
     years = catalog.years()[-3:]
-    profiles = catalog.loads()
+    presets = [k for k in ("manufacturing-1", "manufacturing-2", "manufacturing-3")
+               if (catalog.path / f"preset-{k}.json").exists()]
+    profiles = {} if len(presets)==3 else catalog.loads()
     # Select distinct proxies by evening consumption share in the source UTC calendar.
     ordered = sorted(profiles, key=lambda s: profiles[s].reshape(-1, 24)[:, 17:23].sum() / profiles[s].sum())
-    sites = [ordered[0], ordered[len(ordered)//2], ordered[-1]]
+    sites = presets if len(presets)==3 else [ordered[0], ordered[len(ordered)//2], ordered[-1]]
     size = Size(pvMWp=q.pv, batteryMW=q.power, batteryMWh=q.power*q.duration)
     request = BtmRequest(technology='industrial', annualLoadMWh=q.load, importTariff=q.buy,
                          exportTariff=q.sell, exportLimitMW=q.limit, sizes=[size])
@@ -45,7 +47,7 @@ def btm_screen(q, catalog, progress):
     for year in years:
         factor = catalog.pv('industrial', year)
         for site in sites:
-            load = replay_load(profiles[site], year, q.load)
+            load = catalog.load_for(site, year, q.load)
             baseline = evaluate(request, Size(pvMWp=q.pv), year, load, factor)['netSavings']
             combined = evaluate(request, size, year, load, factor)['netSavings']
             rows.append(point(f'{year} · {site}', combined-baseline))

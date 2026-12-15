@@ -10,6 +10,7 @@ import {solarNames,type SolarSnapshot,type SolarSettings,type SolarKind,type Sav
 import {defaultBattery,number,useSolarJob} from '../lib/solarUi';
 import {estimate,readSetup,saveSetup} from '../lib/setup';
 import {NumberField,BatteryFields,JobProgress} from './SolarUi';
+import {LoadPreview} from './LoadPreview';
 import {ProfileRow,ProfilePreview} from './SolarProfiles';
 import {DatasetRow} from './ReserveSetup';
 import MarketPreview from './MarketPreview';
@@ -22,10 +23,13 @@ import SolarSearchResults from './SolarSearchResults';
 
 const steps=['Data','System','Investment','Calculate'];
 const size={pvMWp:1,batteryMW:1,batteryMWh:4};
+const automatic={...defaultSearch,adaptive:true,targetPercent:95};
+const newPlant={goal:'joint' as const,limit:1.5,step:.25};
+const retrofit={...blankCosts,existingPV:true,pvCapexPerMWp:0};
 function defaults(btm:boolean):SolarSettings{
   return btm?{technology:'industrial',battery:defaultBattery,annualLoadMWh:NaN,importTariff:NaN,exportTariff:NaN,
-    mode:'manual',sizes:[size],exportLimitMW:null}:{technology:'fixed',battery:defaultBattery,
-    studyMode:'historical',pvMWp:1,importLimitMW:1,exportLimitMW:1,charging:'pv'};
+    mode:'manual',sizes:[size],exportLimitMW:null,pvPlan:newPlant,search:automatic,costs:blankCosts}:{technology:'fixed',battery:defaultBattery,
+    studyMode:'historical',pvMWp:1,importLimitMW:1,exportLimitMW:1,charging:'compare',search:automatic,costs:retrofit};
 }
 interface Draft {settings:SolarSettings;required:string[];linked:boolean;period:{start:string;end:string};product:string}
 interface Props {
@@ -49,8 +53,8 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
   const [stored,storageOK]=useState(true);
   const [step,move]=useState(0);
   const [s,set]=useState<SolarSettings>(()=>initial?{...initial.settings,
-    years:initial.profiles.pv?undefined:initial.settings.years,
-    sites:initial.profiles.load?undefined:initial.settings.sites}:defaults(btm));
+    years:initial.profiles.pv?undefined:initial.settings.years??(btm?(initial.run.result as BtmResult)?.years:undefined),
+    sites:initial.profiles.load?undefined:initial.settings.sites??(btm?(initial.run.result as BtmResult)?.sites:undefined)}:defaults(btm));
   const [profiles,attach]=useState<Overrides>(initial?.profiles??{});
   const [study,preview]=useState(initial?.study);
   const [frozen,freeze]=useState(!!initial?.study);
@@ -103,7 +107,19 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
   const sizes=s.sizes??[];
   const hasBattery=!solarOnly&&(!!auto||!btm||sizes.some(o=>o.batteryMW>0));
   const years=profiles.pv?.years??s.years??(btm&&!initial?catalog?.years.slice(-1):catalog?.years)??[];
-  const sites=profiles.load?['Uploaded load']:s.sites??(!initial?catalog?.loadSites.slice(0,1):catalog?.loadSites)??[];
+  const presets=catalog?.presets?.filter(p=>p.available)??[];
+  const primary=presets[0]?.id??catalog?.loadSites[0];
+  const sites=profiles.load?['Uploaded load']:s.sites??(primary?[primary]:[]);
+  const siteName=(id:string)=>presets.find(p=>p.id===id)?.label??(id.startsWith('LG ')?id+' (2017)':id);
+  const studyChoice=plan?.goal==='solar'?'solar':plan?'joint':auto?'retrofit':'manual';
+  function chooseProject(choice:'solar'|'joint'|'retrofit'){
+    if(choice===studyChoice&&plan?.goal!=='staged')return;
+    const existing=choice==='retrofit';
+    update({mode:'manual',sizes:[sizes[0]],pvPlan:existing?null:{...(plan??newPlant),goal:choice==='solar'?'solar':'joint'},
+      search:{...(auto??automatic),budget:existing===!plan?auto?.budget??null:null,adaptive:true,refine:false},
+      costs:existing?{...(costs??retrofit),existingPV:true,pvCapexPerMWp:0}:{...(costs??blankCosts),existingPV:false,
+        pvCapexPerMWp:costs?.existingPV?NaN:costs?.pvCapexPerMWp??NaN}});
+  }
   const annual=profiles.load&&!s.rescaleLoad?profiles.load.total:s.annualLoadMWh;
   const weather=s.studyMode==='weather';
   const priceYears=[...new Set(study?.preview.includedDates.map(d=>+d.slice(0,4)))];
@@ -178,7 +194,7 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
     const body={...revised,pvProfileId:last.profiles.pv?.id,loadProfileId:last.profiles.load?.id,studyId:last.study?.studyId};
     set({...s,costs:terms.costs,search:revised.search});edit(true);go(3);startClock(Date.now());warn('');
     void job.start('/api/'+kind+'/runs',body,run=>{
-      complete({...last,settings:revised,run,name:'',view:undefined});setView(undefined);
+      complete({...last,legacyReplay:false,settings:revised,run,name:'',view:undefined});setView(undefined);
       mark(false);setDraft(undefined);saveSetup(storage);edit(false);go(0);
     });
   }
@@ -194,7 +210,7 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
   }
   const summary=[
     ['PV generation',profiles.pv?.filename??technologies[s.technology]],
-    [btm?'Load profile':'Markets',btm?profiles.load?.filename??sites.length+' site shapes':study?.preview.markets.map(k=>marketLabels[k]).join(' + ')??'Preview required'],
+    [btm?'Load profile':'Markets',btm?profiles.load?.filename??(sites.length===1?siteName(sites[0]):sites.length+' consumption profiles'):study?.preview.markets.map(k=>marketLabels[k]).join(' + ')??'Preview required'],
     ['System',plan?({solar:'Find PV alone',staged:'PV first, then BESS',joint:'Combined PV + BESS'})[plan.goal]+' · up to '+pv+' MWp':s.charging==='compare'?'Green vs gray · '+pv+' MWp'+(same?' · same battery':' · each size'):auto?(visible(pv)||'—')+' MWp · Auto size BESS':sizing?sizes.length+' configurations':(visible(pv)||'—')+' MWp · '+(btm?sizes[0]?.batteryMW:battery.maxPowerMW)+' MW / '+(btm?sizes[0]?.batteryMWh:battery.capacityMWh)+' MWh'],
     [btm?'Scenarios':'Delivery',btm?years.length*sites.length+' site / year pair'+(years.length*sites.length===1?'':'s'):(study?.preview.modelledDays??0)+' eligible price days'],
     ['Investment',costs?(costs.existingPV?'Existing PV · Sunk CAPEX excluded':'New PV · Project costs included'):'Operating results only']
@@ -213,8 +229,8 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
   const previewPower=positive(pv)?pv!:1;
   return <div className="solar-space">
     <div className="study-heading">
-      <div><h1>{!editing&&last?.name|| (btm?'Behind the meter':'PV + BESS')}</h1>
-        <p className="sub">{btm?'Compare site bills, solar self-consumption and storage savings.':'Co-optimise solar generation and battery storage at a shared grid connection.'}</p></div>
+      <div><h1>{!editing&&last?.name|| (btm?'Behind the meter':s.costs?.existingPV?'Existing PV + BESS':'PV + BESS')}</h1>
+        <p className="sub">{btm?'Compare site bills, solar self-consumption and storage savings.':'Size storage against the same solar plant without a battery.'}</p></div>
       <div className="flex flex-wrap gap-2">{last&&(editing?
         <button className="outline-action" disabled={busy} onClick={()=>edit(false)}>Back to results</button>:<>
           <span className="save-state">{last.name?'Saved':'Unsaved results'}{edited?' · Inputs edited':''}</span>
@@ -223,6 +239,12 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
         </>)}</div>
     </div>
     {last&&<div hidden={editing}>
+      {last.legacyReplay&&<div className="notice row-line">Original calendar retained. A fresh run uses local weekdays and clock changes.
+        <button className="outline-action" disabled={busy} onClick={()=>{
+          edit(true);
+          if(problem||edited){go(0);return;}
+          go(3);calculate();
+        }}>Recalculate with updated methodology</button></div>}
       {edited&&<p className="notice">Showing the last completed study. Your draft has not been calculated.</p>}
       {last.run.result&&'search' in last.run.result?<SolarSearchResults key={last.run.runId} snapshot={last} view={view} setView={setView} result={last.run.result} adoptDesign={edited?undefined:adoptDesign} rerun={edited?undefined:rerun}
         apply={(pricing,search)=>{
@@ -230,7 +252,7 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
           complete({...last,name:'',settings,run:{...last.run,result:{...last.run.result as SolarSearchResult,search}}});
           if(!edited)set({...s,costs:pricing.costs,search:settings.search});
         }}/>:btm?<BehindMeter key={last.run.runId} snapshot={last} setSelection={setView} result={last.run.result as BtmResult}/>:
-        <UtilityHybrid key={last.run.runId} snapshot={last} setSelection={setView} result={last.run.result as HybridResult}/>}
+        <UtilityHybrid onSize={edited?undefined:()=>{update({search:automatic,costs:costs??retrofit});edit(true);go(1);}} key={last.run.runId} snapshot={last} setSelection={setView} result={last.run.result as HybridResult}/>}
     </div>}
     {editing&&<div className="setup-shell">
       {draft&&<div className="notice row-line">Unfinished setup saved on this browser.
@@ -245,6 +267,12 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
       <div className={'setup-layout '+(step===0?'markets-step':'')}>
         <fieldset className="space-y-4" disabled={busy}>
           {step===0&&<>
+            {btm&&<section className="size-panel space-y-3">
+              <h2>What are you planning?</h2>
+              <div className="project-choice">{([['joint','New PV + battery','Size both together'],['retrofit','Existing PV','Size the battery'],['solar','New PV only','Find the solar capacity']] as const).map(([id,title,sub])=>
+                <button key={id} aria-pressed={studyChoice===id} onClick={()=>chooseProject(id)}><b>{title}</b><span>{sub}</span></button>)}</div>
+              {studyChoice==='manual'&&<p>Manual configuration · Edit in System</p>}
+            </section>}
             <DatasetNotice/>
             {missing.length>0&&<div className="notice row-line">Reattach {missing.join(', ')}.
               <button className="text-action" onClick={()=>require([])}>Use defaults for missing files</button></div>}
@@ -271,33 +299,43 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
                 <label>Day-ahead product <select value={product} onChange={e=>{chooseProduct(e.target.value);invalidate();}}>
                   <option value="auto">Auto</option><option value="60">Hourly</option><option value="15">15 minutes</option>
                 </select></label></details>}
+              <details className="form-extra"><summary>Advanced · {weather?'Weather sensitivity':'Historical delivery'}</summary>
               <div className="row-line"><label>Study mode <select value={s.studyMode} onChange={e=>update({studyMode:e.target.value as SolarSettings['studyMode']})}>
                 <option value="historical">Historical backtest</option><option value="weather">Weather sensitivity</option>
               </select></label>
               {weather&&priceYears.length>0&&<label>Price year <select value={priceYear??''} onChange={e=>update({priceYear:+e.target.value})}>
                 {priceYears.map(y=><option key={y}>{y}</option>)}</select></label>}</div>
-              <p className="sub">{weather?'Replay one price year across PV weather years on identical eligible days.':'Match generation and prices by actual delivery date.'}</p>
+              <p className="sub">{weather?'Replay one price year across PV weather years on identical eligible days.':'Match generation and prices by actual delivery date.'}</p></details>
             </section>}
             <section className="size-panel space-y-4"><h2>{btm?'Site profiles':'PV profile'}</h2>
               {catalogError&&<p className="notice">Built-in profiles are unavailable. Upload CSVs to continue.</p>}
               <div className="dataset-list">{(btm?['pv','load'] as const:['pv'] as const).map(k=>
                 <ProfileRow key={k} kind={k} info={profiles[k]} required={missing.includes(k)} working={work}
-                  source={k==='pv'?catalog?.years.length?'Czech PV · '+catalog.years.length+' years':'':sites.length?'German examples':''}
+                  source={k==='pv'?catalog?.years.length?'Czech PV · '+catalog.years.length+' years':'':sites.length?siteName(sites[0]):''}
                   onChange={v=>{const next={...profiles};if(v)next[k]=v;else delete next[k];attach(next);require(needed.filter(n=>n!==k));update(k==='load'?{rescaleLoad:false}:{});}}/>)}</div>
               {!profiles.pv&&<label className="block">PV technology <select value={s.technology} onChange={e=>update({technology:e.target.value as Technology})}>
                 {(btm?['industrial','residential'] as const:['fixed','tracking'] as const).map(k=><option key={k} value={k}>{technologies[k]}</option>)}
               </select></label>}
-              {btm&&<p className="sub">{sites.length===1?sites[0]:sites.length+' profiles'} · {years.join(', ')} · Hourly dispatch. Quarter-hour data is averaged. Built-in load profiles are examples.</p>}
-              {btm&&<details className="form-extra"><summary>Scenario selection · {years.length} {years.length===1?'year':'years'} × {sites.length} {sites.length===1?'profile':'profiles'}</summary>
+              {btm&&!profiles.load&&<label className="block">Consumption profile
+                <select className="w-full" value={sites.length===1?sites[0]:''} onChange={e=>update({sites:[e.target.value]})}>
+                  <option disabled value="">Choose one profile</option>
+                  {presets.map(p=><option key={p.id} value={p.id}>{p.label}</option>)}
+                  {sites.length===1&&!presets.some(p=>p.id===sites[0])&&<option value={sites[0]}>{siteName(sites[0])}</option>}
+                </select>
+              </label>}
+              {btm&&!profiles.pv&&<label className="block">Weather year <select value={years.length===1?years[0]:''} onChange={e=>update({years:[+e.target.value]})}>
+                <option disabled value="">Choose one year</option>{catalog?.years.map(y=><option key={y}>{y}</option>)}</select></label>}
+              {btm&&<p className="sub">{sites.length===1?siteName(sites[0]):sites.length+' profiles'} · {years.join(', ')} · Hourly dispatch. Quarter-hour data is averaged. Built-in load profiles are examples.</p>}
+              {btm&&<details className="form-extra"><summary>Advanced · Scenarios · {years.length} {years.length===1?'year':'years'} × {sites.length} {sites.length===1?'profile':'profiles'}</summary>
                 {(['years','sites'] as const).map(k=>(k==='years'?!profiles.pv:!profiles.load)&&<div key={k} className="space-y-2">
-                  <div className="row-line"><b>{k==='years'?'Czech weather years':'German industrial load shapes'}</b>
-                    <button className="text-action" onClick={()=>update({[k]:k==='years'?catalog?.years:catalog?.loadSites})}>Select all</button></div>
-                  <div className="flex gap-1 flex-wrap">{(k==='years'?catalog?.years:catalog?.loadSites)?.map(val=>{
+                  <div className="row-line"><b>{k==='years'?'Czech weather years':'Load profiles · LG 01–30 are 2017 examples'}</b>
+                    <button className="text-action" onClick={()=>update({[k]:k==='years'?catalog?.years:presets.length?presets.map(p=>p.id):catalog?.loadSites})}>{k==='years'?'Select all':'Select presets'}</button></div>
+                  <div className="flex gap-1 flex-wrap">{(k==='years'?catalog?.years:[...presets.map(p=>p.id),...catalog?.loadSites??[]])?.map(val=>{
                     const active=(k==='years'?years:sites as (string|number)[]) as (string|number)[];
                     return <button key={val} className="size-chip" aria-pressed={active.includes(val)} onClick={()=>{
                       const next=active.includes(val)?active.filter(v=>v!==val):[...active,val];
                       update({[k]:next});
-                    }}>{val}</button>;
+                    }}>{typeof val==='string'?siteName(val):val}</button>;
                   })}</div>
                 </div>)}
               </details>}
@@ -317,26 +355,31 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
           </>}
           {step===1&&<section className="size-panel space-y-4">
             <h2>System configuration</h2>
-            <div className="mode-buttons">
-              <button className="size-chip" aria-pressed={!auto&&!sizing} onClick={()=>update(btm?
-                {pvPlan:null,search:null,mode:'manual',sizes:[sizes[0]]}:{charging:s.charging==='compare'?'pv_grid':s.charging,search:null})}>Single system</button>
-              {btm&&<button className="size-chip" aria-pressed={sizing} onClick={()=>update({mode:'sizing',pvPlan:null,search:null,
-                sizes:sizes.length>1?sizes:[{...sizes[0],batteryMW:0,batteryMWh:0},sizes[0]],costs:costs??blankCosts})}>Compare sizes</button>}
-              <button className="size-chip" aria-pressed={!!auto&&!plan} onClick={()=>update({...(btm?{pvPlan:null}:{}),search:auto??defaultSearch,costs:costs??blankCosts})}>Auto size BESS</button>
-              {btm&&<button className="size-chip" aria-pressed={!!plan} onClick={()=>update({
-                pvPlan:plan??{goal:'joint',limit:1.5,step:.25},mode:'manual',
-                search:plan?auto:{...defaultSearch,adaptive:true},costs:{...(costs??blankCosts),existingPV:false}
-              })}>Size PV + BESS</button>}
+            <div className="row-line">
+              <strong>{!auto?sizing?'Manual comparison':'Single system':plan?solarOnly?'PV only':plan.goal==='joint'?'Size PV and storage together':'PV first, then storage':'Size storage for a fixed PV plant'}</strong>
+              {btm&&<button className="text-action" onClick={()=>go(0)}>Change project</button>}
             </div>
+            <details className="form-extra"><summary>Advanced · {auto?'Manual sizing and comparisons':'Manual mode active'}</summary>
+              <div className="mode-buttons">
+                <button className="size-chip" aria-pressed={!auto&&!sizing} onClick={()=>update(btm?
+                  {pvPlan:null,search:null,mode:'manual',sizes:[sizes[0]]}:{charging:s.charging==='compare'?'pv_grid':s.charging,search:null})}>Single system</button>
+                {btm&&<button className="size-chip" aria-pressed={sizing} onClick={()=>update({mode:'sizing',pvPlan:null,search:null,
+                  sizes:sizes.length>1?sizes:[{...sizes[0],batteryMW:0,batteryMWh:0},sizes[0]],costs:costs??blankCosts})}>Compare sizes</button>}
+                {!btm&&<button className="size-chip" aria-pressed={!!auto} onClick={()=>update({search:auto??automatic,costs:costs??retrofit})}>Auto size BESS</button>}
+                {plan&&!solarOnly&&<button className="size-chip" aria-pressed={plan.goal==='staged'}
+                  onClick={()=>update({pvPlan:{...plan,goal:plan.goal==='staged'?'joint':'staged'}})}>PV first, then BESS</button>}
+              </div>
+            </details>
             <div className="row-line"><h3>Capacity units</h3><div className="mode-buttons">{['kW / kWh','MW / MWh'].map((label,i)=>
               <button key={label} className="size-chip" aria-pressed={small===!i} onClick={()=>units(!i)}>{label}</button>)}</div></div>
             {plan&&<div className="space-y-3">
               <h3>New PV installation</h3>
-              <div className="mode-buttons">{([['solar','PV alone'],['staged','PV first, then BESS'],['joint','Joint search']] as const).map(([goal,label])=>
-                <button key={goal} className="size-chip" aria-pressed={plan.goal===goal} onClick={()=>update({pvPlan:{...plan,goal}})}>{label}</button>)}</div>
-              <p className="sub">{solarOnly?'Find the PV size with the highest savings against grid only.':plan.goal==='joint'?'Compare PV alone, storage at the leading PV size and the best combined design.':'Choose PV first, then size storage at that fixed capacity.'} Existing plant? Use Auto size BESS to lock installed PV.</p>
-              <div className="battery-fields"><NumberField label={"PV site limit ("+unit+"p)"} value={display(plan.limit)} onChange={v=>update({pvPlan:{...plan,limit:input(v)}})}/>
-                <NumberField label={"Starting PV step ("+unit+"p)"} value={display(plan.step)} onChange={v=>update({pvPlan:{...plan,step:input(v)}})}/></div>
+              <p className="sub">{solarOnly?'Find the PV size with the highest savings against grid only.':plan.goal==='joint'?'Compare PV alone, storage at the leading PV size and the best combined design.':'Choose PV first, then size storage at that fixed capacity.'}</p>
+              <NumberField label={"PV site limit ("+unit+"p)"} value={display(plan.limit)} onChange={v=>update({pvPlan:{...plan,limit:input(v),step:input(v)/6}})}/>
+              <details className="form-extra"><summary>Advanced · PV comparison points</summary>
+                <NumberField label={"Starting PV step ("+unit+"p)"} value={display(plan.step)} onChange={v=>update({pvPlan:{...plan,step:input(v)}})}/>
+                <p className="sub">Up to 24 comparison points. Continuous sizing can select values between them.</p>
+              </details>
               {solarOnly&&auto&&<BudgetField project value={auto.budget} change={budget=>update({search:{...auto,budget}})}/>}
             </div>}
             {btm&&auto&&!plan&&<NumberField label={"PV capacity ("+unit+"p)"} min={.000001} value={display(pv)}
@@ -353,7 +396,7 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
             <div className="battery-fields">
               {!btm&&<><NumberField label={"PV capacity ("+unit+"p)"} min={!auto&&s.charging==='pv_grid'?0:.000001} value={display(s.pvMWp)} onChange={v=>update({pvMWp:input(v)})}/>
                 <label>Charging source<select className="block mt-1 w-full" value={s.charging} onChange={e=>{setPairEnergy(undefined);update({charging:e.target.value as SolarSettings['charging'],
-                  ...(e.target.value==='compare'&&!auto?{search:{...defaultSearch,adaptive:true},costs:costs??blankCosts}:{}),
+                  ...(e.target.value==='compare'&&!auto?{search:automatic,costs:costs??retrofit}:{}),
                   ...(e.target.value==='compare'&&auto?.refine?{search:{...auto,refine:false,adaptive:true}}:{})});}}>
                   <option value="pv">Green · PV only</option><option value="pv_grid">Gray · PV and grid</option><option value="compare">Compare both</option></select></label>
                 {s.charging!=='pv'&&<>
@@ -365,7 +408,7 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
             </div>
             {!btm&&s.charging==='pv_grid'&&<p className="sub">Grid charging follows the standalone market sequence, with shared import and export limits. For a matched comparison, set standalone charge to 0–100% with daily empty boundaries.{!auto&&' Set PV to 0 MWp for a grid-only check.'}</p>}
             {!btm&&s.charging!=='pv'&&s.importFee==null&&<p className="notice">Import fees are unknown and excluded. Enter 0 for confirmed free access.</p>}
-            {s.charging==='compare'&&auto&&<div className="space-y-2"><h3>Compare charging permissions</h3>
+            {s.charging==='compare'&&auto&&<details className="form-extra"><summary>Advanced · {same?'Same battery':'Optimise green and gray'}</summary>
               <p className="sub">Both rules use identical prices, solar and site limits. Each size is evaluated twice.</p>
               <div className="mode-buttons"><button className="size-chip" aria-pressed={same}
                 onClick={()=>{
@@ -375,7 +418,7 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
                   setPairEnergy(energy);
                   update({search:{unit:'MW',step:power,limit:power,durations:[energy/power],budget:auto.budget,refine:false}});
                 }}>Same battery</button>
-                <button className="size-chip" aria-pressed={!!auto.adaptive} onClick={()=>update({search:{...defaultSearch,budget:auto.budget,adaptive:true}})}>Optimise each</button></div></div>}
+                <button className="size-chip" aria-pressed={!!auto.adaptive} onClick={()=>update({search:{...defaultSearch,budget:auto.budget,adaptive:true}})}>Optimise each</button></div></details>}
             {same&&<div className="battery-fields">
               <NumberField label={'Battery power ('+unit+')'} value={display(auto.limit)} onChange={v=>{
                 const energy=pairEnergy??auto.limit*auto.durations[0];
@@ -387,16 +430,15 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
               }}/>
               <BudgetField value={auto.budget} change={budget=>update({search:{...auto,budget}})}/>
             </div>}
-            {btm&&auto&&(plan||auto.adaptive)&&<div className="space-y-2">
-              <h3>Capital efficiency</h3>
+            {auto&&!same&&<details className="form-extra"><summary>Advanced · Retain {visible(auto.targetPercent??95)}% of peak net benefit</summary>
               <NumberField label="Minimum share of peak net savings (%)" min={1} max={100} value={visible(auto.targetPercent??95)}
                 onChange={v=>update({search:{...auto,targetPercent:numeric(v)}})}/>
-              <p className="sub">Compare maximum net savings and lowest upfront cost at this target. {years.length*sites.length===1&&(!plan||plan.goal==='joint')?'One site-year allows continuous sizing with hourly verification.':'The comparison uses tested designs.'}</p>
-            </div>}
+              <p className="sub">Compare maximum net savings and lowest upfront cost at this target. {btm&&years.length*sites.length===1&&(plan?plan.goal!=='staged':auto.adaptive)?'One site-year allows continuous sizing with hourly verification.':'The comparison uses tested designs.'}</p>
+            </details>}
             {auto&&!solarOnly&&!same&&<SolarGridFields small={small} paired={s.charging==='compare'} project={!!plan} singleSite={!!plan&&years.length*sites.length===1} q={auto} pv={previewPower} change={search=>update({search})}/>}
-            {hasBattery&&<><h3>Battery settings</h3><div className="battery-fields">
+            {hasBattery&&<details className="form-extra" open={!auto}><summary>{auto?'Advanced · ':''}Battery settings · {number(battery.roundtripEfficiency*100)}% efficiency · €{battery.wearCostPerMWh}/MWh wear · {battery.maxCyclesPerDay??'Unlimited'} cycles/day</summary><div className="battery-fields">
               <BatteryFields small={small} dimensions={!btm&&!auto} value={battery} setValue={battery=>update({battery})}/>
-            </div></>}
+            </div></details>}
             <p className="sub">{btm?'Charge from surplus PV and discharge to site demand. Energy carries overnight. Blank export limit allows unlimited export.':'PV and battery share a connection. Negative prices can lead to curtailment.'}</p>
           </section>}
           {step===2&&<section className="size-panel space-y-4"><h2>Project investment</h2>
@@ -413,8 +455,10 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
         </fieldset>
         <aside className="space-y-4">
           {step===0&&study&&<MarketPreview key={study.studyId} study={study} compact={false}/>}
-          {step<2&&<ProfilePreview tech={s.technology} year={years.at(-1)} site={btm?sites[0]:undefined}
-            profiles={profiles} btm={btm} power={previewPower} annual={annual||0}/>}
+          {step<2&&btm&&sites.length>0&&years.length>0&&<LoadPreview site={sites[0]} year={years.at(-1)!} profiles={profiles}
+            tech={s.technology} power={positive(pv)?pv!:0} annual={annual||0} limit={!!plan}/>}
+          {step<2&&!btm&&<ProfilePreview tech={s.technology} year={!weather&&priceYear&&years.includes(priceYear)?priceYear:years.at(-1)}
+            profile={profiles.pv} power={previewPower}/>}
           {step!==0&&review}
         </aside>
       </div>
@@ -423,13 +467,13 @@ export default function SolarStudy({kind,catalog,catalogError,initial,guards,sol
             {auto&&job.id&&<button className="outline-action" onClick={()=>void request('/api/solar/'+job.id+'/pause?paused='+!job.state?.paused,{method:'POST'}).catch(e=>warn(e.message))}>
               {job.state?.paused?'Resume search':'Pause search'}</button>}
             {auto&&job.id&&<button className="outline-action" onClick={()=>void request('/api/solar/'+job.id+'/cancel',{method:'POST'}).catch(e=>warn(e.message))}>Cancel search</button>}</div>:<>
-          <div className="run-status"><strong>{working?'Checking inputs…':problem||'Ready to calculate'}</strong>
-            <small>{edited?stored?'Settings saved locally · Reattach CSVs after reload':'Browser storage unavailable':title+' · Historical simulation'}</small></div>
+          <div className="run-status"><strong>{working?'Checking inputs…':issues[step]||(step===3?problem:null)||('Ready for '+(steps[step+1]??'calculation'))}</strong>
+            <small>{edited?stored?'Draft saved · Reuse CSVs after reload':'Browser storage unavailable':title+' · Historical simulation'}</small></div>
           <div className="run-actions">
             {step>0&&<button disabled={busy} className="outline-action" onClick={()=>go(step-1)}><ChevronLeft size={16}/>Back</button>}
             {!btm&&!step&&!frozen&&<button className={study?'outline-action':'primary-action'} disabled={busy||(!files.daa&&!linked)||linked&&(!period.start||!period.end||period.start>period.end)} onClick={()=>void validate()}>{study?'Refresh prices':'Preview prices & coverage'}</button>}
             {step<3&&<button className="primary-action" disabled={busy||!!issues[step]} onClick={()=>go(step+1)}>{step===2?'Review':steps[step+1]}<ArrowRight size={16}/></button>}
-            {(step>0||!problem)&&<button className={step===3?'primary-action':'outline-action'} disabled={busy||!!problem} onClick={calculate}><Play size={15}/>Run {title}</button>}
+            {step===3&&<button className={'primary-action'} disabled={busy||!!problem} onClick={calculate}><Play size={15}/>Run {title}</button>}
           </div>
         </>}
       </div>

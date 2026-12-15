@@ -13,11 +13,11 @@ import {download} from '../lib/exports';
 import {DispatchPlots,Financing,Metrics,ResultsBar} from './SolarResults';
 import MarketPreview from './MarketPreview';
 
-const tabs=['Overview','Markets','Generation','Investment','Dispatch','Scenarios'];
+import {resultTab,solarTabs} from '../lib/solarLabels';
 const energy=(x:number)=>number(x)+' MWh';
-export default function UtilityHybrid({snapshot,result,setSelection}:{snapshot:SolarSnapshot;result:HybridResult;setSelection:(v:SolarView)=>void}){
+export default function UtilityHybrid({snapshot,result,setSelection,onSize}:{onSize?:()=>void;snapshot:SolarSnapshot;result:HybridResult;setSelection:(v:SolarView)=>void}){
   const saved=snapshot.view;
-  const [tab,open]=useState(tabs.find(t=>t===saved?.tab)??'Overview');
+  const [tab,open]=useState(resultTab(saved?.tab));
   const [year,choose]=useState(result.years.find(y=>y.year===saved?.year)?.year??result.years.at(-1)!.year);
   const [day,pick]=useState(saved?.day??'');
   const [typical,average]=useState(false);
@@ -42,7 +42,7 @@ export default function UtilityHybrid({snapshot,result,setSelection}:{snapshot:S
   function loadDay(i:number){pick(selected.dates[i]);chooseMonth(selected.dates[i].slice(0,7));average(false);open('Dispatch');}
   const period={data:daily,month,change:chooseMonth,inspect:(d:string)=>loadDay(selected.dates.indexOf(d))};
   return <div className="space-y-4">
-    <ResultsBar tabs={tabs} active={tab} open={open}>
+    <ResultsBar tabs={solarTabs} active={tab} open={open}>
       <b>{design}</b>
       <label>{result.mode==='weather'?'Weather year':'Year'} <select disabled={detail.busy} value={year} onChange={e=>{select(+e.target.value);}}>
         {result.years.map(y=><option key={y.year}>{y.year}</option>)}</select></label>
@@ -66,7 +66,13 @@ export default function UtilityHybrid({snapshot,result,setSelection}:{snapshot:S
         <PeriodPlot {...period} unit="€" series={[{key:'margin',label:'Margin',color:'#1265ad'}]}/></section>
       <p className="sub">{snapshot.profiles.pv?.filename??'Czech PV · '+config.technology} · Import limit {config.importLimitMW} MW · Export limit {config.exportLimitMW} MW · Perfect foresight</p>
     </>}
-    {tab==='Markets'&&<>
+    {tab==='Sizing'&&<section className="size-panel space-y-3">
+      <h2>Manually specified battery</h2>
+      <Metrics items={[[ 'PV',number(pvMWp,3)+' MWp'],['Power',number(mw,3)+' MW'],['Usable energy',energy(mwh)],['Charging',charging==='pv'?'Green · PV only':'Gray · PV + grid']]}/>
+      <p>This run evaluates one design. Search sizes to compare net value with the same PV plant without storage.</p>
+      {onSize&&<button className="outline-action" onClick={onSize}>Find the battery size</button>}
+    </section>}
+    {tab==='Energy & Markets'&&<>
       {selected.matchedDayAhead!=null&&<p className="sub">DA alone after wear {money(selected.matchedDayAhead)} ·
         Intraday gain {money(selected.margin-selected.matchedDayAhead)} · Same dates, solar and daily empty boundaries.</p>}
       <Metrics items={prices.map(m=>[marketLabels[m],money(selected.marketRevenue[m])])}/>
@@ -74,7 +80,7 @@ export default function UtilityHybrid({snapshot,result,setSelection}:{snapshot:S
         <PeriodPlot {...period} series={prices.map(k=>({key:k,label:marketLabels[k],color:marketColors[k]}))} unit="€"/></section>
       {snapshot.study&&<MarketPreview study={snapshot.study} compact info={undefined}/>}
     </>}
-    {tab==='Generation'&&<>
+    {tab==='Energy & Markets'&&<>
       <Metrics items={[['Generation',energy(selected.pvMWh)],['Direct export',energy(selected.pvExportMWh)],['To battery',energy(selected.pvChargeMWh)],
         ['Curtailed',energy(selected.curtailMWh)],['PV utilisation',selected.pvMWh?number((1-selected.curtailMWh/selected.pvMWh)*100)+'%':'—']]}/>
       <section className="size-panel"><h2>Solar allocation · MWh</h2>
@@ -104,7 +110,7 @@ export default function UtilityHybrid({snapshot,result,setSelection}:{snapshot:S
         prices={prices.map(m=>({key:m+'_price',label:marketLabels[m],color:marketColors[m]}))}
         config={config} clock={typical?'Prague time · average of eligible days':date+' Prague delivery · UTC timestamps'}/>}
     </>}
-    {tab==='Scenarios'&&<section className="size-panel space-y-3"><h2>{result.mode==='weather'?'Weather sensitivity':'Historical backtest'}</h2>
+    {tab==='Energy & Markets'&&<details className="size-panel" open={saved?.tab==='Scenarios'}><summary>Scenario details</summary><section className="size-panel space-y-3"><h2>{result.mode==='weather'?'Weather sensitivity':'Historical backtest'}</h2>
       <p className="sub">Select a year to inspect its results. Totals cover eligible days only.</p>
       <div className="overflow-auto"><table className="case-table"><thead><tr>{['Year','Eligible days','Generation','Revenue','Margin','Net','Market gaps','PV exclusions'].map(k=><th key={k}>{k}</th>)}</tr></thead>
         <tbody>{result.years.map((y,i)=>{const c=result.coverage[i];return <tr key={y.year}>
@@ -113,6 +119,6 @@ export default function UtilityHybrid({snapshot,result,setSelection}:{snapshot:S
           <td>{c.excludedMarketDays}</td><td>{c.excludedPvDays}</td></tr>;})}</tbody>
       </table></div>
       <Metrics items={([['Mean','mean'],['Median','median'],['Minimum','min'],['Maximum','max']] as const).map(([label,k])=>[label+' margin',money(result.margin[k])])}/>
-    </section>}
+    </section></details>}
   </div>;
 }

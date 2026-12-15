@@ -1,10 +1,15 @@
 import { request } from './api';
-import type { Market } from '../types';
+import type { Market, SizingRecommendation } from '../types';
 
 export type Technology = 'residential' | 'industrial' | 'fixed' | 'tracking';
 type Source = { name: string; url: string; license: string; version?: string; notes?: string };
 
+export interface LoadSource {
+  id:string; label:string; kind:'measured'|'proxy'|'uploaded'; description?:string; available?:boolean;
+  version:string; method:string; source:{source:string;sourceYear:number;url?:string;license?:string;sourceSha256?:string;calendarAssumption?:string;transformation?:string};
+}
 export interface Catalog {
+  presets?:LoadSource[];
   years: number[];
   targetYears: [number, number];
   technologies: { id: Technology; label: string }[];
@@ -57,6 +62,8 @@ export interface BtmEarnings {
   yearly: (EarningsRange & { year: number })[];
 }
 export interface BtmResult {
+  recommendation?:SizingRecommendation|null;
+  loadSources?:Record<string,LoadSource>;
   years: number[];
   sites: string[];
   scenarioCount: number;
@@ -119,7 +126,7 @@ export const queueJob = (endpoint: string, body: object) => request<{ runId: str
 
 export type SolarKind = 'hybrid'|'btm';
 export interface ProfileInfo {
-  id:string; filename:string; kind:'pv'|'load'; minutes:number; total:number;
+  sha256?:string;id:string; filename:string; kind:'pv'|'load'; minutes:number; total:number;
   intervals:number; years:number[]; fullYears:number[]; start:string; end:string; typical:(number|null)[];
 }
 export type Overrides=Partial<Record<'pv'|'load',ProfileInfo>>;
@@ -141,6 +148,7 @@ export interface SolarSettings {
 export type PVPlan={goal:'solar'|'staged'|'joint';limit:number;step:number};
 export type SolarView={candidate?:number;pins?:number[];year?:number;site?:string;day?:string;tab?:string;month?:string};
 export interface SolarSnapshot {
+  legacyReplay?:boolean;
   view?:SolarView;
   kind:SolarKind; name:string; study?:import('../types').StudyPreview|null;
   settings:SolarSettings; profiles:Overrides; run:Job<BtmResult|HybridResult|SolarSearchResult>;
@@ -168,6 +176,7 @@ export interface SolarCell {
   increment?:number; net?:number; projectNet?:number; irrPercent?:number|null; paybackYears?:number|null;
 }
 export interface SolarRanking {
+  recommendation?:SizingRecommendation;
   targetPercent?:number;lean?:number;targetProven?:boolean;
   paired?:boolean;pvPlan?:PVPlan;solarBest?:number;stagedBest?:number;repriced?:boolean;
   seedCount?:number; verified?:number[]; proven?:boolean; cells:SolarCell[]; top:number[]; frontier:number[]; winner:number; untested:number;
@@ -175,6 +184,7 @@ export interface SolarRanking {
 }
 export type SolarTrace=[number,number,number,number,number,number,number,number,number|Partial<Record<Market,number>>,number];
 export interface SolarSearchResult {
+  loadSources?:Record<string,LoadSource>;
   traces?:Record<number,SolarTrace[]>;
   search:SolarRanking; sites?:string[]; years:number[]|{year:number;dates:string[]}[];
   coverage?:HybridResult['coverage']; scenarioCount?:number; gridBill?:number;

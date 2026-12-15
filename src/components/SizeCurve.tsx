@@ -15,12 +15,16 @@ export function SizeCurve({cells,select,solar=false,verified=[],proven=false,tar
 }){
   const [share,setShare]=useState(target);
   const [returns,setReturns]=useState(false);
+  const [duration,pick]=useState('all');
   const grid=cells.filter(c=>c.mw>0);
   const ranked=grid.filter(c=>c.eligible&&c.tested&&c.net!=null)
     .sort((a,b)=>b.net!-a.net!||a.capex-b.capex||a.mw-b.mw||a.mwh-b.mwh);
-  const best=ranked[0];
+  const durations=[...new Set(ranked.map(c=>fmt(c.hours)))].sort((a,b)=>parseFloat(a)-parseFloat(b));
+  const filter=solar&&durations.includes(duration);
+  const shown=filter?ranked.filter(c=>fmt(c.hours)===duration):ranked;
+  const best=shown[0];
   const byPower=new Map<number,Point>();
-  for(const c of ranked)if(!byPower.has(c.mw))byPower.set(c.mw,c);
+  for(const c of shown)if(!byPower.has(c.mw))byPower.set(c.mw,c);
   const rows=[...byPower.values()].sort((a,b)=>a.mw-b.mw);
   const annual=rows.some(c=>c.irrPercent!=null);
   const irr=annual&&returns;
@@ -31,6 +35,8 @@ export function SizeCurve({cells,select,solar=false,verified=[],proven=false,tar
     <div className="row-line"><h2>Value by battery power</h2>
       {annual&&<div className="mode-buttons">{['Net','IRR'].map((label,i)=><button key={label} className="size-chip"
         aria-pressed={irr===!!i} onClick={()=>setReturns(!!i)}>{label}</button>)}</div>}</div>
+    {solar&&durations.length>1&&<label>Duration <select value={filter?duration:'all'} onChange={e=>pick(e.target.value)}>
+      <option value="all">Best per power</option>{durations.map(h=><option key={h} value={h}>{h} h</option>)}</select></label>}
     <p className="sub">Each point uses the highest {solar?'additional net vs PV only':'period net'} tested at that MW.
       {' '}{irr?'IRR is shown for those same designs. ':''}Lines connect tested points only.</p>
     <ResponsiveContainer width="100%" height={205}>
@@ -45,7 +51,7 @@ export function SizeCurve({cells,select,solar=false,verified=[],proven=false,tar
         <Line dataKey={irr?'irrPercent':'net'} stroke="#155cb4" strokeWidth={2.5} dot={{r:4}} isAnimationActive={false}/>
       </LineChart>
     </ResponsiveContainer>
-    {efficient?<><div className="row-line"><b>{proven?'Continuous optimum · hourly replay checked':'Best found'} · {money(best.net)}</b>
+    {solar?<p className="sub">{filter?'Filtered to '+duration+' h. ':''}The recommendation uses all eligible durations.</p>:efficient?<><div className="row-line"><b>{proven?'Continuous optimum · hourly replay checked':'Best found'} · {money(best.net)}</b>
       <button className="text-action" onClick={()=>select(best.id)}>{size(best)}</button></div>
       <div className="row-line"><label>Keep at least {share}% of peak net
         <input className="block w-full" type="range" min={Math.min(80,target)} max="100" step="any" value={share} onChange={e=>setShare(Math.round(e.target.valueAsNumber*10)/10)}/></label>

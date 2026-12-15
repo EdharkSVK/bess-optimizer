@@ -2,6 +2,12 @@ import {chartColors as color} from './format';
 import {number} from './solarUi';
 import type {SolarCell,Series} from './solar';
 
+export const solarTabs=['Overview','Sizing','Energy & Markets','Dispatch','Investment'];
+export function resultTab(previous?:string|null){
+  if(['Markets','Consumption','Generation','Scenarios'].includes(previous??''))return 'Energy & Markets';
+  return previous&&solarTabs.includes(previous)?previous:solarTabs[0];
+}
+
 const fmt=(n:number)=>number(n,Math.abs(n)<.1?5:2);
 export const size=(r:SolarCell)=>r.pv===0?'Grid only':
   (r.pv!=null?fmt(r.pv*1000)+' kWp · ':'')+(!r.mw?'PV only':

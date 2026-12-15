@@ -15,13 +15,16 @@ export function SolarPlot({data,series,unit,sync,cursor,select,hover,limits=[],h
 }){
   const [hidden,hide]=useState<string[]>([]);
   const title=series.map(x=>x.label).join(', ');
+  const maxValue=unit==='MW'||unit==='MWh'?data.reduce((max,r)=>Math.max(max,...series.map(s=>Math.abs(Number(r[s.key]??0)))),0):0;
+  const scale=maxValue>0&&maxValue<1?1000:1;
+  const shown=scale===1000?unit.replace('M','k'):unit;
   const point=cursor!=null?data[cursor]:null;
   return <Expand title={title+' · '+unit}>
     <div className="solar-key">
       {series.map(item=><button key={item.key} aria-pressed={!hidden.includes(item.key)}
         style={{color:item.color}} onClick={()=>hide(hidden.includes(item.key)?hidden.filter(x=>x!==item.key):[...hidden,item.key])}>
-        <i style={{background:item.color}}/>{item.label}{point&&' '+number(+point[item.key],3)}</button>)}
-      <b>{unit}</b>
+        <i style={{background:item.color}}/>{item.label}{point&&' '+number(+point[item.key]*scale,3)}</button>)}
+      <b>{shown}</b>
     </div>
     <div role="img" aria-label={title+' · '+unit} style={{cursor:select?'pointer':undefined}}>
       <ResponsiveContainer width="100%" height={height} minWidth={0}>
@@ -31,8 +34,8 @@ export function SolarPlot({data,series,unit,sync,cursor,select,hover,limits=[],h
           <CartesianGrid vertical={false} stroke={color.grid}/>
           <XAxis dataKey="datetime" tick={chartTick} interval="preserveStartEnd" minTickGap={23}
             tickFormatter={v=>String(v).length===10?String(v).slice(5):String(v)}/>
-          <YAxis width={53} tick={chartTick} tickFormatter={v=>Math.abs(v)<.1?number(v,4):compact(v)}/>
-          <Tooltip contentStyle={tip} cursor={{fill:'#11366112'}} formatter={v=>number(Number(v),4)+' '+unit}/>
+          <YAxis width={53} tick={chartTick} tickFormatter={v=>Math.abs(v*scale)<.1?number(v*scale,4):compact(v*scale)}/>
+          <Tooltip contentStyle={tip} cursor={{fill:'#11366112'}} formatter={v=>number(Number(v)*scale,4)+' '+shown}/>
           {/* Keep price and charge panels on the same interval centres as the bars. */}
           {!series.some(s=>!s.kind||s.kind==='bar')&&<Bar dataKey="_alignment" tooltipType="none" legendType="none" isAnimationActive={false}/>}
           {series.filter(s=>!hidden.includes(s.key)).map(({key,label,color:c,kind,group})=>{
@@ -57,8 +60,8 @@ const demand:Layer[]=[
   {key:'loadMW',label:'Demand',kind:'step',color:color.navy}
 ];
 
-export function DispatchPlots({rows,prices,filename,clock,config,baseline}:{
-  rows:PlotRow[];prices?:Series[];filename:string;clock:string;config?:SolarSettings;baseline?:PlotRow[]
+export function DispatchPlots({rows,prices,filename,clock,config,baseline,local=false}:{
+  local?:boolean;rows:PlotRow[];prices?:Series[];filename:string;clock:string;config?:SolarSettings;baseline?:PlotRow[]
 }){
   const sync=useId();
   const [index,focus]=useState(0);
@@ -68,9 +71,11 @@ export function DispatchPlots({rows,prices,filename,clock,config,baseline}:{
   const options=site?['Demand','Solar','Battery']:['Battery','Solar','Connection','Trades','Settlement'];
   const active=options.includes(mode)?mode:options[0];
   const discharge=site?'batteryToLoadMW':'dischargeMW';
+  const prague=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Prague',hour:'2-digit',minute:'2-digit',timeZoneName:'shortOffset'});
   const data=rows.map((r,i)=>{
     const minutes=i*(site?60:15);
-    const datetime=String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+    const datetime=(local||!site)&&/(Z|[+-]\d\d:\d\d)$/.test(r.datetime)?prague.format(new Date(r.datetime)).replace(' GMT',' '):
+      String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
     const flow:PlotRow={...r,datetime,charging:-Number(r.pvChargeMW)||0,fromGrid:-Number(r.gridChargeMW??0)||0,
       grid:+r.exportMW-Number(r.gridChargeMW??0),reference:Number(baseline?.[i]?.exportMW??0)};
     for(const price of prices??[]){
@@ -114,6 +119,6 @@ export function DispatchPlots({rows,prices,filename,clock,config,baseline}:{
       active==='Trades'?'Sales above zero · purchases below':active==='Settlement'?'Trading revenue before fees and wear':'Export above zero · imports below'}</h3>
     <SolarPlot {...common} series={series} unit={active==='Settlement'?'€':'MW'} limits={active==='Connection'?limits:[]}/>
     <SolarPlot {...common} series={[{key:'socMWh',label:'Stored energy at interval end',kind:'area',color:color.purple}]} unit="MWh" height={145}/>
-    <p className="sub">{site?'Hourly · UTC':'15 minutes · Prague delivery time'} · Select a legend item to hide it. CSV retains source timestamps.</p>
+    <p className="sub">{site?local?'Hourly · Prague time':'Hourly · UTC':'15 minutes · Prague delivery time'} · Select a legend item to hide it. CSV retains source timestamps.</p>
   </section>;
 }

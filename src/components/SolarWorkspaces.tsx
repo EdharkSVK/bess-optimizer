@@ -59,8 +59,8 @@ export default function SolarWorkspaces({ children, study, reserves, workspace, 
         <nav aria-label="Workspace">
           <div className="workspace-links">
             <button aria-pressed={standalone} onClick={()=>switchTo('standalone')}><LayoutDashboard/>Standalone BESS</button>
-            <button aria-pressed={workspace==='hybrid'} onClick={()=>switchTo('hybrid')}><Sun/>PV + BESS</button>
-            <button aria-pressed={workspace==='btm'} onClick={()=>switchTo('btm')} aria-label="BtM" title="Behind the meter"><Factory/>BtM</button>
+            <button aria-pressed={workspace==='hybrid'} onClick={()=>switchTo('hybrid')}><Sun/>Existing PV + BESS</button>
+            <button aria-pressed={workspace==='btm'} onClick={()=>switchTo('btm')} title="Behind the meter"><Factory/>BtM / New PV + BESS</button>
           </div>
           <div className="relative" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))toggle(false);}}
             onKeyDown={e=>{if(e.key==='Escape')toggle(false);}}>
@@ -68,9 +68,9 @@ export default function SolarWorkspaces({ children, study, reserves, workspace, 
             {menu&&<div className="workspace-picker">
               <strong>Detailed analysis</strong>
               <button onClick={()=>select('standalone')}>Standalone BESS</button>
-              <button onClick={()=>select('hybrid')}>PV + BESS</button>
-              <button onClick={()=>select('btm')}>Behind the meter</button>
-              <strong>Quick assessment</strong>
+              <button onClick={()=>select('hybrid')}>Existing PV + BESS</button>
+              <button onClick={()=>select('btm')}>BtM / New PV + BESS</button>
+              <strong>Other tools</strong>
               <button onClick={()=>select('screen')}>Opportunity screening</button>
             </div>}
           </div>
